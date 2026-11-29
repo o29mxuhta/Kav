@@ -58,8 +58,9 @@ object GitHub {
     // withToken: the fetch carries a token (a private repository), whose file is asked through the API address.
     fun latest(fetch: Fetch, repo: String, etag: String = "", withToken: Boolean = false): Release? {
         val got = try { fetch.getIfChanged("$API/repos/$repo/releases/latest", 1 shl 20, etag) ?: return null } catch (e: java.io.IOException) {
-            if (withToken && (e.message == "HTTP 401" || e.message == "HTTP 403")) throw Registry.Refused(TOKEN_REJECTED)
-            if (e.message == "HTTP 404") throw Registry.Refused(if (withToken) TOKEN_REJECTED else NO_RELEASE) else throw e
+            // With a token, GitHub's own answer is shown: 401 the token is wrong, 403 it may not do this, 404 it can't see the repository.
+            if (withToken) Regex("^HTTP (401|403|404)$").find(e.message.orEmpty())?.let { throw Registry.Refused("token HTTP " + it.groupValues[1]) }
+            if (e.message == "HTTP 404") throw Registry.Refused(NO_RELEASE) else throw e
         }
         val o = runCatching { JSONObject(String(got.body)) }.getOrElse { throw TrustError("GitHub's answer isn't readable") }
         val bundles = (o.optJSONArray("assets") ?: throw Registry.Refused("its latest release has no files")).objects()
