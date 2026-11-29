@@ -183,6 +183,7 @@ private fun failure(e: Throwable): String = when {
 // meet; any other is shown as it is, isolated, after the Hebrew line that says what kind of problem it is.
 private val BLOCKED = Regex("^(?:the source is )?on the security block list \\((.+)\\)$")
 private val API = Regex("^made for another extension API \\((-?\\d+)\\)$")
+private val TOKEN_STATUS = Regex("^token HTTP (\\d{3})$")
 private val FOLDER = Regex("^(.+): its folder isn't named as its manifest names it$")
 private val UNSIGNED = Regex("^(.+) isn't signed by a key Kav trusts for it$")
 private val UNDECLARED = Regex("^it can't bring code it doesn't declare: (.+)$")
@@ -190,6 +191,14 @@ internal fun engineWords(message: String): String {
     val m = message.trim()
     BLOCKED.find(m)?.let { return T("on the security block list (", "ברשימת החסימה האבטחתית (") + reasonWords(it.groupValues[1]) + ")" }
     API.find(m)?.let { return T(m, "נבנה לגרסה אחרת של ממשק התוספים (\u2066${it.groupValues[1]}\u2069)") }
+    TOKEN_STATUS.find(m)?.let {
+        val c = it.groupValues[1]
+        return when (c) {
+            "401" -> T("GitHub rejected the token (HTTP 401): it is wrong or expired", "GitHub דחתה את הטוקן (HTTP 401): הוא שגוי או שפג תוקפו")
+            "403" -> T("GitHub refused the token (HTTP 403): it has no permission for this, or a rate limit", "GitHub סירבה לטוקן (HTTP 403): אין לו הרשאה לזה, או מגבלת קצב")
+            else -> T("GitHub can't see this repository or its release with this token (HTTP 404): the token must be allowed this repository with Contents read", "GitHub לא רואה את המאגר או את הגרסה שלו עם הטוקן (HTTP 404): צריך שהטוקן יורשה למאגר הזה עם Contents לקריאה")
+        }
+    }
     FOLDER.find(m)?.let { return T("${it.groupValues[1]}: the folder isn't named as the manifest names the extension", "${it.groupValues[1]}: שם התיקייה לא תואם לשם שבקובץ ה-manifest") }
     UNSIGNED.find(m)?.let { return T("${it.groupValues[1]} isn't signed by a key Kav trusts for that", "${it.groupValues[1]} לא חתום במפתח ש-Kav סומכת עליו לזה") }
     UNDECLARED.find(m)?.let { return T("code the manifest doesn't declare: ${it.groupValues[1]}", "קוד שלא מופיע בקובץ ה-manifest: ${it.groupValues[1]}") }
