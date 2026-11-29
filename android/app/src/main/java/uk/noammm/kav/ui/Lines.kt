@@ -388,15 +388,23 @@ private fun foldKey(net: Net, r: Int, e: Pair<Int, Int>?): String = if (e == nul
 private fun weekWays(net: Net, route: Int, ends: Map<Int, Pair<Int, Int>>): List<Pair<Int, String>> {
     val byName = namesakeEnds(net, ends)
     fun endsOf(r: Int) = ends[r] ?: byName[lineKey(net, r)]
-    val key = foldKey(net, route, endsOf(route) ?: return emptyList())
+    val row = foldRoutes(net, (0 until net.nRoutes).filter { sameLine(net, it, route) }, ends, byName)
+        .firstOrNull { route in it.routes } ?: return emptyList()
     val byWay = LinkedHashMap<Pair<String, String>, Pair<Int, Pair<Int, Int>>>()
-    for (r in listOf(route) + (0 until net.nRoutes)) {
-        if (net.rShort[r] != net.rShort[route] || net.rType[r] != net.rType[route]) continue
+    for (r in listOf(route) + row.routes) {
         val e = endsOf(r) ?: continue
-        if (foldKey(net, r, e) == key) byWay.putIfAbsent(terminusName(net, e.first) to terminusName(net, e.second), r to e)
+        byWay.putIfAbsent(wayKey(net, e), r to e)
     }
     if (byWay.size < 2) return emptyList()
-    return byWay.values.map { (r, e) -> r to T("To \u2068${shownEnd(net, e.second)}\u2069", "\u05d0\u05dc \u2068${shownEnd(net, e.second)}\u2069") }
+    val chips = byWay.values.map { (r, e) -> Triple(r, e, T("To \u2068${shownEnd(net, e.second)}\u2069", "\u05d0\u05dc \u2068${shownEnd(net, e.second)}\u2069")) }
+    val repeated = chips.groupingBy { it.third }.eachCount().filter { it.value > 1 }.keys
+    // Two ways ending at the same place (a variant setting out mid-line) say where they're from, so their buttons differ.
+    return chips.map { (r, e, label) ->
+        r to if (label in repeated) T(
+            "From \u2068${shownEnd(net, e.first)}\u2069 to \u2068${shownEnd(net, e.second)}\u2069",
+            "\u05de\u2068${shownEnd(net, e.first)}\u2069 \u05d0\u05dc \u2068${shownEnd(net, e.second)}\u2069",
+        ) else label
+    }
 }
 
 // The routes a line's page shows its way through: its own and its variants' — the other routes the timetable keeps for
@@ -1521,7 +1529,7 @@ private fun TimetableLineDetail(model: KavModel, net: Net, route: Int, onBack: (
         ways = withContext(Dispatchers.Default) { weekWays(net, route, ends) }
     }
     var shown by remember(route) { mutableIntStateOf(route) }
-    LinePage(model, net, shown, line, code, failed, onBack, keyRoute = route, weekWays = ways, onWeekWay = { shown = it })
+    LinePage(model, net, shown, if (shown == route) line else null, code, failed, onBack, keyRoute = route, weekWays = ways, onWeekWay = { shown = it })
 }
 
 // A provider's line opened from its list. Where the week has it, the week's version shows while its ways load.
@@ -1933,7 +1941,7 @@ private fun LinePage(
         }
         }
         AnimatedVisibility(
-            all.size > 1 || (line == null && weekWays.size > 1),
+            all.size > 1 || weekWays.size > 1,
             enter = expandVertically(spring(dampingRatio = 1f, stiffness = 500f), expandFrom = Alignment.Top) + fadeIn(tween(200, delayMillis = 60)),
             exit = shrinkVertically(spring(dampingRatio = 1f, stiffness = 500f), shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
         ) {
