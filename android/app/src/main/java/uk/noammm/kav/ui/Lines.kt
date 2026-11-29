@@ -44,6 +44,7 @@ import uk.noammm.kav.data.timetable
 import uk.noammm.kav.data.shownName
 import uk.noammm.kav.data.StopNames
 import uk.noammm.kav.data.representativeTrip
+import uk.noammm.kav.data.DAY_STARTS
 import uk.noammm.kav.data.lineTimesAt
 import uk.noammm.kav.data.nearestStops
 import uk.noammm.kav.data.searchRoutes
@@ -306,7 +307,7 @@ internal fun lineEndpoints(net: Net): Map<Int, Pair<Int, Int>> {
     }
 }
 
-private data class LineRow(val route: Int, val a: Int, val b: Int, val both: Boolean)
+private data class LineRow(val route: Int, val a: Int, val b: Int, val both: Boolean, val routes: List<Int> = listOf(route))
 
 // What a line's row in the Lines tab is told (lines.row): its number, operator, mode and ends, as its row names them.
 private fun lineRowArgs(net: Net, row: LineRow): org.json.JSONObject = org.json.JSONObject().put("number", net.rShort[row.route])
@@ -316,6 +317,41 @@ private fun scheduleLineArgs(l: Schedules.Line): org.json.JSONObject = org.json.
     .put("operator", l.operator).put("mode", l.type).put("from", l.from).put("to", l.to)
 
 private fun terminusName(net: Net, stop: Int): String = net.name[stop].substringBefore('/').trim()
+
+// An end's name as lines group and pair by it (issue #138): the dashes and spaces the ministry writes one way here
+// and another there ("ת. רכבת תל אביב - סבידור" beside "ת. רכבת תל אביב- סבידור") set straight, so one line's two
+// directions don't split into two one-way rows over a space.
+private val END_DASHES = Regex("[\u2010-\u2015\u05BE]")
+private val END_SPACED_DASH = Regex("\\s*-\\s*")
+private val END_SPACES = Regex("\\s+")
+private fun terminusKey(net: Net, stop: Int): String = net.name[stop].substringBefore('/')
+    .replace(END_DASHES, "-").replace(END_SPACED_DASH, "-").replace(END_SPACES, " ").trim()
+
+// A directed way of a line: its two ends, first then last, as grouping names.
+private fun wayKey(net: Net, e: Pair<Int, Int>): Pair<String, String> = terminusKey(net, e.first) to terminusKey(net, e.second)
+
+// Each route's stops this week, worked out once (stopSetsKept), for pairing a line's rows by the ground they cover:
+// two rows of one line whose stops mostly overlap are its two directions, however differently their ends are named.
+@Volatile private var stopSetsKept: Pair<Net, Array<HashSet<Int>?>>? = null
+private fun stopSetsFor(net: Net): Array<HashSet<Int>?> {
+    stopSetsKept?.takeIf { it.first === net }?.let { return it.second }
+    val sets = arrayOfNulls<HashSet<Int>>(net.nRoutes)
+    for (t in net.tripRoute.indices) {
+        val r = net.tripRoute[t]
+        val s = sets[r] ?: HashSet<Int>().also { sets[r] = it }
+        for (i in net.tripStart[t] until net.tripStart[t + 1]) s.add(net.stStop[i])
+    }
+    stopSetsKept = net to sets
+    return sets
+}
+
+// Two bus rows of a line share this much of their stops when they're its two directions (against the ministry's own
+// line ids and directions on the week's timetable: no two lines it keeps apart come this close).
+private const val WAY_OVERLAP = 0.3
+
+// Whether two routes are the same line: their operator, kind and number.
+private fun sameLine(net: Net, a: Int, b: Int) = net.rShort[a] == net.rShort[b] && net.rType[a] == net.rType[b] &&
+    net.rAgency.getOrElse(a) { -1 } == net.rAgency.getOrElse(b) { -1 }
 
 // A line's end as its row shows it, up to any "/": in English by the whole stop's translation first, as the part before
 // "/" seldom has one of its own.
@@ -343,7 +379,7 @@ private fun namesakeEnds(net: Net, ends: Map<Int, Pair<Int, Int>>): Map<String, 
 
 // The row of the list a route goes in: its operator, kind and number, and its two ends either way round.
 private fun foldKey(net: Net, r: Int, e: Pair<Int, Int>?): String = if (e == null) "lone-$r" else {
-    val a = terminusName(net, e.first); val b = terminusName(net, e.second)
+    val a = terminusKey(net, e.first); val b = terminusKey(net, e.second)
     val (lo, hi) = if (a <= b) a to b else b to a
     "${net.rAgency.getOrElse(r) { -1 }}|${net.rType[r]}|${net.rShort[r]}|$lo $hi"
 }
@@ -353,31 +389,83 @@ private fun foldKey(net: Net, r: Int, e: Pair<Int, Int>?): String = if (e == nul
 private fun weekWays(net: Net, route: Int, ends: Map<Int, Pair<Int, Int>>): List<Pair<Int, String>> {
     val byName = namesakeEnds(net, ends)
     fun endsOf(r: Int) = ends[r] ?: byName[lineKey(net, r)]
-    val key = foldKey(net, route, endsOf(route) ?: return emptyList())
+    val row = foldRoutes(net, (0 until net.nRoutes).filter { sameLine(net, it, route) }, ends, byName)
+        .firstOrNull { route in it.routes } ?: return emptyList()
     val byWay = LinkedHashMap<Pair<String, String>, Pair<Int, Pair<Int, Int>>>()
-    for (r in listOf(route) + (0 until net.nRoutes)) {
-        if (net.rShort[r] != net.rShort[route] || net.rType[r] != net.rType[route]) continue
+    for (r in listOf(route) + row.routes) {
         val e = endsOf(r) ?: continue
-        if (foldKey(net, r, e) == key) byWay.putIfAbsent(terminusName(net, e.first) to terminusName(net, e.second), r to e)
+        byWay.putIfAbsent(wayKey(net, e), r to e)
     }
     if (byWay.size < 2) return emptyList()
-    return byWay.values.map { (r, e) -> r to T("To ⁨${shownEnd(net, e.second)}⁩", "אל ⁨${shownEnd(net, e.second)}⁩") }
+    val chips = byWay.values.map { (r, e) -> Triple(r, e, T("To ⁨${shownEnd(net, e.second)}⁩", "אל ⁨${shownEnd(net, e.second)}⁩")) }
+    val repeated = chips.groupingBy { it.third }.eachCount().filter { it.value > 1 }.keys
+    // Two ways ending at the same place (a variant setting out mid-line) say where they're from, so their buttons differ.
+    return chips.map { (r, e, label) ->
+        r to if (label in repeated) T(
+            "From ⁨${shownEnd(net, e.first)}⁩ to ⁨${shownEnd(net, e.second)}⁩",
+            "מ⁨${shownEnd(net, e.first)}⁩ אל ⁨${shownEnd(net, e.second)}⁩",
+        ) else label
+    }
+}
+
+// The routes a line's page shows its way through: its own and its variants' — the other routes the timetable keeps for
+// the same way of the same line, so a line whose evening or Saturday buses run on another route of the timetable still
+// shows them (issue #138). The other direction's routes stay out: the page's buttons switch to them.
+private fun wayRoutes(
+    net: Net, route: Int, ends: Map<Int, Pair<Int, Int>>, byName: Map<String, Pair<Int, Int>>,
+): Set<Int> {
+    fun endsOf(r: Int) = ends[r] ?: byName[lineKey(net, r)]
+    val way = endsOf(route)?.let { wayKey(net, it) } ?: return setOf(route)
+    val row = foldRoutes(net, (0 until net.nRoutes).filter { sameLine(net, it, route) }, ends, byName)
+        .firstOrNull { route in it.routes } ?: return setOf(route)
+    return row.routes.filterTo(HashSet()) { r -> endsOf(r)?.let { wayKey(net, it) == way } == true }
+        .ifEmpty { setOf(route) }
 }
 
 private fun foldRoutes(
     net: Net, routes: Iterable<Int>, ends: Map<Int, Pair<Int, Int>>,
     byName: Map<String, Pair<Int, Int>>,
 ): Collection<LineRow> {
-    val rows = LinkedHashMap<String, LineRow>()
+    // The routes by their line, then by their way's unordered ends, in the order they come.
+    val lines = LinkedHashMap<String, MutableList<Pair<Int, Pair<Int, Int>?>>>()
     for (r in routes) {
         val e = ends[r] ?: byName[lineKey(net, r)]
         if (e == null && ends.isNotEmpty()) continue
-        val key = foldKey(net, r, e)
-        val prev = rows[key]
-        if (prev == null) rows[key] = LineRow(r, e?.first ?: -1, e?.second ?: -1, false)
-        else if (!prev.both) rows[key] = prev.copy(both = true)
+        lines.getOrPut("${net.rAgency.getOrElse(r) { -1 }}|${net.rType[r]}|${net.rShort[r]}") { mutableListOf() }.add(r to e)
     }
-    return rows.values
+    val sets by lazy { stopSetsFor(net) }
+    val out = ArrayList<LineRow>()
+    for ((_, rs) in lines) {
+        val ways = LinkedHashMap<String, MutableList<Pair<Int, Pair<Int, Int>?>>>()
+        for ((r, e) in rs) ways.getOrPut(foldKey(net, r, e)) { mutableListOf() }.add(r to e)
+        // Join the ways whose stops mostly overlap: a bus line's two directions, whatever its ends are named, and a
+        // variant reaching a little past another. Trains share their stops across the network, so only buses join.
+        val keys = ways.keys.toList()
+        val parent = IntArray(keys.size) { it }
+        fun find(i: Int): Int { var x = i; while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x] }; return x }
+        val wayStops = HashMap<Int, HashSet<Int>>()
+        fun stopsOf(i: Int): HashSet<Int> = wayStops.getOrPut(i) {
+            val s = HashSet<Int>()
+            for ((r, _) in ways.getValue(keys[i])) sets[r]?.let { s.addAll(it) }
+            s
+        }
+        if (rs.any { net.rType[it.first] == 3 }) for (i in keys.indices) for (j in i + 1 until keys.size) {
+            if (find(i) == find(j)) continue
+            val a = stopsOf(i); val b = stopsOf(j)
+            if (a.isEmpty() || b.isEmpty()) continue
+            val shared = a.count { it in b }
+            if (shared.toDouble() / (a.size + b.size - shared) >= WAY_OVERLAP) parent[find(j)] = find(i)
+        }
+        val merged = LinkedHashMap<Int, MutableList<Pair<Int, Pair<Int, Int>?>>>()
+        for (i in keys.indices) merged.getOrPut(find(i)) { mutableListOf() }.addAll(ways.getValue(keys[i]))
+        for ((_, members) in merged) {
+            val (r0, e0) = members[0]
+            val directed = members.mapNotNullTo(HashSet()) { (_, e) -> e?.let { wayKey(net, it) } }
+            val both = directed.any { (a, b) -> directed.contains(b to a) }
+            out.add(LineRow(r0, e0?.first ?: -1, e0?.second ?: -1, both, members.map { it.first }))
+        }
+    }
+    return out
 }
 
 // Rows of one line (its operator, kind and number) that would show the same start or the same end though the stops
@@ -571,9 +659,12 @@ private fun LineAtStop(net: Net, routes: Set<Int>, stop: Int, last: Boolean, get
     // Counted by the clock now, every second, as the stop's board and the trip page are.
     val now = rememberClockSec()
     // The schedule is the day's the rider picks: today's, or any of the six days after it, which the timetable has.
-    val today = remember { java.util.Calendar.getInstance(ISRAEL).get(java.util.Calendar.DAY_OF_WEEK) - 1 }
+    // Before 01:00 (DAY_STARTS) today's is still the night before's, its clock past 24:00.
+    val night = now < DAY_STARTS
+    val today = remember(night) { (java.util.Calendar.getInstance(ISRAEL).get(java.util.Calendar.DAY_OF_WEEK) - 1 + if (night) 6 else 0) % 7 }
+    val shownNow = if (night) now + 86_400 else now
     var day by remember(routes, stop) { mutableIntStateOf(0) }
-    val week = remember(routes, stop) {
+    val week = remember(routes, stop, today) {
         if (last) emptyList()
         else (0 until 7).map { d -> routes.flatMap { net.lineTimesAt(stop, it, (today + d) % 7) }.distinct().sorted() }
     }
@@ -614,7 +705,7 @@ private fun LineAtStop(net: Net, routes: Set<Int>, stop: Int, last: Boolean, get
                     }.horizontalScroll(rememberScrollState()).padding(start = before, end = after),
                     horizontalArrangement = Arrangement.spacedBy(K.gap2),
                 ) {
-                    for (d in 0 until 7) Chip(scheduleDay(d), d == day) { day = d }
+                    for (d in 0 until 7) Chip(scheduleDay(d, night), d == day) { day = d }
                 }
                 // The picked day's times slide in from its chip's side, the height following.
                 val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
@@ -629,7 +720,7 @@ private fun LineAtStop(net: Net, routes: Set<Int>, stop: Int, last: Boolean, get
                             SizeTransform(clip = false) { _, _ -> spring(dampingRatio = 1f, stiffness = 500f) }
                     },
                     label = "scheduleDay",
-                ) { d -> DayTimes(week.getOrElse(d) { emptyList() }, if (d == 0) now else -1) }
+                ) { d -> DayTimes(week.getOrElse(d) { emptyList() }, if (d == 0) shownNow else -1) }
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(K.gap2), verticalArrangement = Arrangement.spacedBy(K.gap2)) {
@@ -643,13 +734,13 @@ private fun LineAtStop(net: Net, routes: Set<Int>, stop: Int, last: Boolean, get
     }
 }
 
-// A day's times as a stop's printed timetable has them: the hour, then its minutes. now: today's clock, so the times
-// gone are dimmed and the next one is in the accent; -1 on another day.
-@OptIn(ExperimentalLayoutApi::class)
+// A day's times as chips with the whole time (08:17), four to a row (three with AM/PM), read left to right in either
+// language as the digits are. now: today's clock, so the times gone are dimmed and the next one is in the accent; -1 on
+// another day.
 @Composable
 private fun DayTimes(times: List<Int>, now: Int) {
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(K.rTile)).background(K.fill).padding(horizontal = K.gap3, vertical = K.gap3),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(K.rTile)).background(K.fill).padding(K.gap3),
         verticalArrangement = Arrangement.spacedBy(K.gap2),
     ) {
         if (times.isEmpty()) {
@@ -657,36 +748,38 @@ private fun DayTimes(times: List<Int>, now: Int) {
             return@Column
         }
         val next = if (now >= 0) times.firstOrNull { it >= now } else null
-        for ((hour, minutes) in times.groupBy { it / 3600 }) {
-            Row(horizontalArrangement = Arrangement.spacedBy(K.gap3)) {
-                val h = hour % 24
-                Text(
-                    if (!Shown.twelveHour) "%02d".format(java.util.Locale.US, h)
-                    else T.ltr("%d %s".format(java.util.Locale.US, (h + 11) % 12 + 1, if (h < 12) "AM" else "PM")),
-                    style = K.type.subhead.tabular.copy(fontWeight = FontWeight.SemiBold), color = K.textSecondary,
-                    modifier = Modifier.widthIn(min = if (Shown.twelveHour) 48.dp else 24.dp),
-                )
-                FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(K.gap3), verticalArrangement = Arrangement.spacedBy(K.gap1)) {
-                    for (t in minutes) Text(
-                        "%02d".format(java.util.Locale.US, (t / 60) % 60), style = K.type.subhead.tabular,
+        val perRow = if (Shown.twelveHour) 3 else 4
+        CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
+            for (row in times.chunked(perRow)) Row(horizontalArrangement = Arrangement.spacedBy(K.gap2)) {
+                for (t in row) Box(
+                    Modifier.weight(1f).clip(RoundedCornerShape(K.rTile)).background(if (t == next) K.accent else K.fillStrong)
+                        .padding(vertical = K.gap2),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        hhmm(t), style = K.type.subhead.tabular.copy(fontWeight = if (t == next) FontWeight.SemiBold else FontWeight.Normal),
+                        maxLines = 1,
                         color = when {
-                            t == next -> K.accentInk
+                            t == next -> K.onAccent
                             now >= 0 && t < now -> K.textTertiary
                             else -> K.text
                         },
                     )
                 }
+                // A short last row keeps its chips the size of the rest.
+                repeat(perRow - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }
 }
 
-// A day of the schedule, counted from today: today, tomorrow, then the day of the week with its date.
-private fun scheduleDay(d: Int): String = when (d) {
+// A day of the schedule, counted from today: today, tomorrow, then the day of the week. night: before 01:00, when
+// today is still the day before's.
+private fun scheduleDay(d: Int, night: Boolean): String = when (d) {
     0 -> T("Today", "היום")
     1 -> T("Tomorrow", "מחר")
-    else -> java.time.format.DateTimeFormatter.ofPattern("EEE d", T.locale)
-        .format(java.time.LocalDate.now(ISRAEL.toZoneId()).plusDays(d.toLong()))
+    else -> java.time.format.DateTimeFormatter.ofPattern("EEE", T.locale)
+        .format(java.time.LocalDate.now(ISRAEL.toZoneId()).plusDays(d.toLong() - if (night) 1 else 0))
 }
 
 // A stop's live times (stopLive) and the clock they were asked at, every 30 s while shown, as its board asks for them.
@@ -1452,12 +1545,25 @@ private fun LinePage(
     val source = Schedules.source
     LaunchedEffect(keyRoute) { if (keyRoute >= 0) uk.noammm.kav.Prefs.rememberLine(ctx, lineKey(net, keyRoute)) }
     // A train's line is every train between its two stations the same way, each of which the timetable keeps as a
-    // route of its own.
-    val routes = remember(route) {
-        if (route < 0) emptySet() else if (net.rType[route] == 2 && net.rShort[route].isBlank()) net.trainLine(route) else setOf(route)
+    // route of its own; another line's way is its route and its variants' routes, found off the first frame.
+    var wayVariants by remember(route) { mutableStateOf<Set<Int>?>(null) }
+    LaunchedEffect(route) {
+        if (route < 0 || (net.rType[route] == 2 && net.rShort[route].isBlank())) return@LaunchedEffect
+        val v = withContext(Dispatchers.Default) {
+            val list = lineListFor(net)
+            val ends = list.endpoints.ifEmpty {
+                lineEndpoints(net).also { twinsFor(net, it) }.also { list.endpoints = it }
+            }
+            wayRoutes(net, route, ends, namesakeEnds(net, ends))
+        }
+        if (v.size > 1) wayVariants = v
+    }
+    val routes = remember(route, wayVariants) {
+        if (route < 0) emptySet() else if (net.rType[route] == 2 && net.rShort[route].isBlank()) net.trainLine(route)
+        else wayVariants ?: setOf(route)
     }
     // Found on the page's first frame, one pass over the week's trips, so its stops are there as it opens.
-    val weekStops = remember(route) {
+    val weekStops = remember(route, wayVariants) {
         if (route < 0) null else {
             val t = if (routes.size == 1) net.representativeTrip(route) else {
                 val ids = routes.toIntArray()
@@ -1604,7 +1710,7 @@ private fun LinePage(
             }
         }
     }
-    val weekNext = remember(route, StopNames.english) {
+    val weekNext = remember(route, wayVariants, StopNames.english) {
         if (route < 0) null else nextStart(net, routes)?.let { (t, at) ->
             val from = net.stopName(net.stStop[net.tripStart[t]])
             val midnight = Schedules.base(Schedules.today())
@@ -2186,7 +2292,7 @@ private fun ScheduleAtStop(
             exit = androidx.compose.animation.shrinkVertically(spring(dampingRatio = 1f, stiffness = 500f), shrinkTowards = Alignment.Top) +
                 androidx.compose.animation.fadeOut(tween(120)),
         ) {
-            Text(list.joinToString("   ") { hhmm(it) }, style = K.type.subhead.tabular, lineHeight = 22.sp)
+            DayTimes(list, now)
         }
         FlowRow(verticalArrangement = Arrangement.spacedBy(K.gap2)) {
             // Its times come after the card opens: the schedule's button slides in before Stop board, not pushing it.
