@@ -1394,25 +1394,29 @@ internal fun NavigateMap(
         }
         splitRoute(shape, RideAlong.of(ride, at)).first
     }
-    // Waiting for a bus that reports where it is: its road from there to the rider's stop, drawn dashed with chevrons
-    // (the road is its line's own, rememberGreyRoad). Only on the waiting step, and not while the position is stale, the
+    // Waiting for a bus that reports where it is: its way from there to the rider's stop, drawn dashed with chevrons.
+    // The way is the line's own road when the app has it (rememberGreyRoad), else the line's stops before the boarding
+    // one joined in order (rememberApproachStops). Only on the waiting step, and not while the position is stale, the
     // bus is off its route or not yet out, or it is already at or past the stop. It follows whichever ride the step is
     // for, so it moves on with a line or a leg picked on the card.
-    val approach = remember(step, chosenRide, arrivals, greys, now / 5) {
+    val approachStopPoints = rememberApproachStops(chosenRide?.takeIf { step is Step.Wait }, r)
+    val approach = remember(step, chosenRide, arrivals, greys, approachStopPoints, now / 5) {
         val none = emptyList<Pair<Double, Double>>()
         if (step !is Step.Wait) return@remember none
         val ride = chosenRide ?: return@remember none
         val i = rideLegs.indexOfFirst { it.lineId == ride.lineId && it.fromStop == ride.fromStop && it.toStop == ride.toStop }
         val bus = arrivals.getOrNull(i)?.takeIf { it.hasLocation && it.vehicleStatus != 2 && it.vehicleStatus != 3 } ?: return@remember none
         if (freshnessOf(bus.sampleUtc, now) == Freshness.OFF) return@remember none
-        val road = greys.getOrNull(i)?.road.orEmpty()
-        val stop = r.stop(ride.fromStop)?.point ?: ride.shape.firstOrNull()
-        if (road.size < 2 || stop == null) return@remember none
-        if (distanceToPath(bus.lat, bus.lon, road) > 80.0 || distanceToPath(stop.first, stop.second, road) > 60.0) return@remember none
-        val busAt = alongRoute(bus.lat to bus.lon, road)
-        val stopAt = alongRoute(stop, road)
-        if (stopAt <= busAt + 15.0) return@remember none
-        splitRoute(splitRoute(road, stopAt).first, busAt).second
+        val stop = r.stop(ride.fromStop)?.point ?: ride.shape.firstOrNull() ?: return@remember none
+        fun cut(path: List<Pair<Double, Double>>, reach: Double): List<Pair<Double, Double>> {
+            if (path.size < 2) return none
+            if (distanceToPath(bus.lat, bus.lon, path) > reach || distanceToPath(stop.first, stop.second, path) > 60.0) return none
+            val busAt = alongRoute(bus.lat to bus.lon, path)
+            val stopAt = alongRoute(stop, path)
+            if (stopAt <= busAt + 15.0) return none
+            return splitRoute(splitRoute(path, stopAt).first, busAt).second
+        }
+        cut(greys.getOrNull(i)?.road.orEmpty(), 80.0).ifEmpty { cut(approachStopPoints + stop, 150.0) }
     }
     val approachInk = androidx.compose.ui.graphics.lerp(MapInk.routeIdle, MapInk.text, 0.45f).copy(alpha = 0.85f)
 
@@ -1709,6 +1713,21 @@ internal fun approachLines(
 ): List<uk.noammm.kav.data.Schedules.Line> {
     val same = lines.filter { it.number == number }
     return same.filter { routeName.isNotEmpty() && routeName in it.names }.ifEmpty { same.take(APPROACH_LINES_ASKED) }
+}
+
+// The line's stops before the one the rider boards at, in order, for a bus whose road the app doesn't have.
+@Composable
+internal fun rememberApproachStops(ride: Transit.Leg?, r: Transit.Resolved): List<Pair<Double, Double>> {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val net = uk.noammm.kav.Loaded.net
+    val stops by produceState(emptyList<Pair<Double, Double>>(), ride, net, uk.noammm.kav.data.Schedules.source) {
+        val number = if (ride == null) "" else ride.shortName.ifBlank { r.line(ride.lineId)?.number.orEmpty() }
+        val from = ride?.let { r.stop(it.fromStop)?.ministryCode() }
+        val to = ride?.let { r.stop(it.toStop)?.ministryCode() }
+        value = if (ride == null || number.isEmpty() || from == null || to == null) emptyList()
+        else withContext(Dispatchers.IO) { approachStops(ctx, net, number, r.line(ride.lineId)?.routeName.orEmpty(), from, to) }
+    }
+    return stops
 }
 
 // The chevrons along the bus's way to the stop, one about every 150 m, each turned the way the road goes there.
