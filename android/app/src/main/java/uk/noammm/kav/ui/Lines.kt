@@ -801,8 +801,6 @@ private fun DayTimes(times: List<Int>, now: Int) {
                     // A short last row keeps its chips the size of the rest.
                     repeat(perRow - row.size) { Spacer(Modifier.weight(1f)) }
                 }
-                // A short last row keeps its chips the size of the rest.
-                repeat(perRow - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }
