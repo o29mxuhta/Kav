@@ -388,23 +388,15 @@ private fun foldKey(net: Net, r: Int, e: Pair<Int, Int>?): String = if (e == nul
 private fun weekWays(net: Net, route: Int, ends: Map<Int, Pair<Int, Int>>): List<Pair<Int, String>> {
     val byName = namesakeEnds(net, ends)
     fun endsOf(r: Int) = ends[r] ?: byName[lineKey(net, r)]
-    val row = foldRoutes(net, (0 until net.nRoutes).filter { sameLine(net, it, route) }, ends, byName)
-        .firstOrNull { route in it.routes } ?: return emptyList()
+    val key = foldKey(net, route, endsOf(route) ?: return emptyList())
     val byWay = LinkedHashMap<Pair<String, String>, Pair<Int, Pair<Int, Int>>>()
-    for (r in listOf(route) + row.routes) {
+    for (r in listOf(route) + (0 until net.nRoutes)) {
+        if (net.rShort[r] != net.rShort[route] || net.rType[r] != net.rType[route]) continue
         val e = endsOf(r) ?: continue
-        byWay.putIfAbsent(wayKey(net, e), r to e)
+        if (foldKey(net, r, e) == key) byWay.putIfAbsent(terminusName(net, e.first) to terminusName(net, e.second), r to e)
     }
     if (byWay.size < 2) return emptyList()
-    val chips = byWay.values.map { (r, e) -> Triple(r, e, T("To ⁨${shownEnd(net, e.second)}⁩", "אל ⁨${shownEnd(net, e.second)}⁩")) }
-    val repeated = chips.groupingBy { it.third }.eachCount().filter { it.value > 1 }.keys
-    // Two ways ending at the same place (a variant setting out mid-line) say where they're from, so their buttons differ.
-    return chips.map { (r, e, label) ->
-        r to if (label in repeated) T(
-            "From ⁨${shownEnd(net, e.first)}⁩ to ⁨${shownEnd(net, e.second)}⁩",
-            "מ⁨${shownEnd(net, e.first)}⁩ אל ⁨${shownEnd(net, e.second)}⁩",
-        ) else label
-    }
+    return byWay.values.map { (r, e) -> r to T("To \u2068${shownEnd(net, e.second)}\u2069", "\u05d0\u05dc \u2068${shownEnd(net, e.second)}\u2069") }
 }
 
 // The routes a line's page shows its way through: its own and its variants' — the other routes the timetable keeps for
