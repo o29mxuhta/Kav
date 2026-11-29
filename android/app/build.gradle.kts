@@ -24,7 +24,7 @@ android {
         applicationId = "uk.noammm.kav"
         minSdk = 26
         targetSdk = 35
-        versionCode = 65
+        versionCode = 66
         // #108: a fork build says so (-PkavVersionName=5.2.4-fork.N), so Settings shows the fork, not Noam's 5.2.4.
         versionName = (project.findProperty("kavVersionName") as String?)?.takeIf { it.isNotBlank() } ?: "5.2.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
