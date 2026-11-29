@@ -125,6 +125,7 @@ fun SettingsScreen(model: KavModel, active: Boolean = true, onClose: () -> Unit)
         T("Paying", "תשלום"),
         when {
             PayMode.lost.isNotEmpty() -> T("Action required", "נדרשת פעולה")
+            PayMode.zuzuOn -> T("With Zuzu", "עם זוזו")
             Shown.payments -> uk.noammm.kav.ext.Actions.firstName("pay")?.let { T("With \u2068$it\u2069", "עם \u2068$it\u2069") } ?: T("With ${PayApp.current.label()}", "עם ${PayApp.current.he}")
             else -> T("Not set up", "לא מוגדר")
         },
@@ -132,7 +133,8 @@ fun SettingsScreen(model: KavModel, active: Boolean = true, onClose: () -> Unit)
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = K.gap3)) {
             PayingSettings()
-            FareProfileGroup(header = Shown.payments)
+            // With Zuzu the app has no Rav-Pass discount profile to sit beside this, so the page ends at the payment app.
+            if (!PayMode.zuzuOn) FareProfileGroup(header = Shown.payments)
         }
     }
 
@@ -151,6 +153,14 @@ fun SettingsScreen(model: KavModel, active: Boolean = true, onClose: () -> Unit)
             ThemeChoice()
             AccentPreview()
             LookChoices { Sub(it) }
+            // Home as 5.2 made it, with its map, or as it was before (OldHome, Home.kt).
+            Sub(T("Home", "דף הבית"))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(K.gap2)) {
+                KavSegmented(
+                    listOf(T("New", "חדש"), T("Old", "ישן")), selected = if (OldHome.on) 1 else 0,
+                    onSelect = { i -> OldHome.load(ctx); OldHome.set(ctx, i == 1) },
+                )
+            }
             Sub(T("Color", "צבע"))
             AccentPicker { Prefs.setAccent(ctx, it.toArgb()) }
             LineBadgeChoice()
@@ -488,6 +498,7 @@ private fun DuringTripChoices(startNow: Boolean, onStartNow: (Boolean) -> Unit, 
             ToggleRow(T("Walking directions on cards", "הוראות הליכה בכרטיסים"), walkTurns, { WalkGlyph(toggleInk(walkTurns), 16.dp) },
                 onChange = onWalkTurns)
         }
+        row { ConfirmEndRow() }
     }
 }
 

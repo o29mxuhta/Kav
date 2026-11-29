@@ -10,6 +10,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Download
@@ -157,6 +159,7 @@ internal object RavPass {
     // or {} for none ({"section"} for another section than the bus's); then Kav's own.
     fun open(ctx: Context, s: Section, ride: PayFor? = null) {
         if (uk.noammm.kav.ext.Actions.take(ctx, "pay") { args(s, ride) }) return
+        if (Prefs.zuzu(ctx)) { Zuzu.open(ctx); return }
         own(ctx, s, ride)
     }
 
@@ -310,9 +313,33 @@ private val OFFER_YELLOW = androidx.compose.ui.graphics.Color(0xFFF5C518)
 // Home's pay card: the tickets and rides. Paying itself is the button under Settings, which also offers setting it up.
 @Composable
 internal fun PayCard(modifier: Modifier, showPay: Boolean) {
+    val ctx = LocalContext.current
+    val action = PayMode.lost.isNotEmpty()
+    val offer = !Shown.payments && !action && PayMode.offer
     Column(modifier.fillMaxWidth().panel(K.rCard).animateContentSize(androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 500f))) {
+      // The old Home (Settings > Look): paying is the card's first row, as in Kav 5.1, not the button under Settings.
+      if (OldHome.on && showPay) {
+        ListRow(
+            T("Pay for a ride", "תשלום על נסיעה"),
+            subtitle = when {
+                action -> T("Action required", "נדרשת פעולה")
+                offer -> T("Set up paying with Rav-Pass", "הגדרת תשלום עם רב-פס")
+                else -> null
+            },
+            subtitleColor = if (action) K.problem else K.accentInk,
+            leading = { Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, tint = K.textSecondary, modifier = Modifier.size(24.dp)) },
+            chevron = !offer,
+            onClick = {
+                when {
+                    action -> PaySetup.show()
+                    offer -> payMode(ctx, true, "home")
+                    else -> RavPass.open(ctx, RavPass.Section.BUS)
+                }
+            },
+        )
+      }
       // Each part starts with its hairline: the first one's is cut off.
-      Column(Modifier.layout { m, c ->
+      Column(if (OldHome.on && showPay) Modifier else Modifier.layout { m, c ->
           val p = m.measure(c)
           val cut = kotlin.math.ceil(0.5.dp.toPx()).toInt()
           layout(p.width, (p.height - cut).coerceAtLeast(0)) { p.place(0, -cut) }
@@ -395,7 +422,7 @@ internal object PayMode {
 
     // On: turned on, with nothing missing, or an extension that takes over paying (the action "pay"), which needs none
     // of it. What everything about paying checks, in Kav and outside it (PayEntry).
-    fun on(ctx: Context) = uk.noammm.kav.ext.Actions.held("pay") || Prefs.ravPass(ctx) && missing(ctx).isEmpty()
+    fun on(ctx: Context) = uk.noammm.kav.ext.Actions.held("pay") || Prefs.zuzu(ctx) || Prefs.ravPass(ctx) && missing(ctx).isEmpty()
 
     // Turned on, and something gone since (Rav-Pass removed, the reader switched off in Android, a force stop, showing
     // over other apps taken back): said, never hidden silently.
@@ -403,6 +430,9 @@ internal object PayMode {
         private set
     // Home's pay button offering it with a yellow dot, to a rider updating to Kav 5 without it.
     var offer by mutableStateOf(false)
+        private set
+    // Paying goes through Zuzu (Prefs.zuzu), for Settings' line.
+    var zuzuOn by mutableStateOf(false)
         private set
     // Read again at start and each time Kav comes back. The first time on a phone set up before Kav 5: on when every
     // permission is already on (as Noam's is), else offered once on Home.
@@ -422,9 +452,12 @@ internal object PayMode {
         }
         val chosen = Prefs.ravPass(ctx)
         val extension = uk.noammm.kav.ext.Actions.held("pay")
-        Shown.payments = extension || chosen && missing.isEmpty()
-        lost = if (chosen && !extension) missing else emptyList()
-        offer = Prefs.ravPassOffer(ctx) && !chosen && !extension
+        // Pay with Zuzu (Zuzu below): Pay buttons open the IDF's app, which needs none of Rav-Pass's permissions.
+        val zuzu = Prefs.zuzu(ctx)
+        zuzuOn = zuzu
+        Shown.payments = extension || zuzu || chosen && missing.isEmpty()
+        lost = if (chosen && !extension && !zuzu) missing else emptyList()
+        offer = Prefs.ravPassOffer(ctx) && !chosen && !extension && !zuzu
     }
 
     // The switch turned on, or Home's offer: on at once when nothing is missing, else the setup popup (PaySetup).
@@ -452,6 +485,26 @@ internal object PayMode {
 // which has the way to turn it off.
 @Composable
 internal fun PayModeSwitch() = ListGroup(Modifier.padding(top = K.gap6)) { row { PayModeRow() } }
+
+// Zuzu, soldiers' and reservists' app, as a choice in the payment app's list: the Pay buttons open it instead of Rav-Pass
+// or egg, and it needs none of their permissions. It is not a PayApp: Kav reads no tickets from it.
+// Adapted from the Soldiers extension in https://github.com/yair-654/yairs-kav-extensions (Yair, GPL-3.0), its Zuzu.kt and
+// its "Pay with Zuzu" setting.
+internal object Zuzu {
+    private const val PACKAGE = "il.idf.zuzu"
+    private const val WEBSITE = "https://zuzu.prat.idf.il"
+
+    // The app, or its website when the app isn't on the phone (the manifest's <queries> lets Kav see it).
+    fun open(ctx: Context) {
+        val app = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(PACKAGE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            ctx.startActivity(app)
+        } catch (_: ActivityNotFoundException) {
+            try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(WEBSITE)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            catch (_: ActivityNotFoundException) { }
+        }
+    }
+}
 
 // The switch's row: what turning it on asks for is behind its (i).
 @Composable
@@ -515,8 +568,9 @@ internal fun PayingSettings() {
     if (extension != null) ListGroup { row { ListRow(T("With \u2068$extension\u2069", "עם \u2068$extension\u2069"), chevron = false) } }
     // Which app paying goes through, first: the switch below and the setup popup both follow this choice, so it shows
     // before paying is set up at all (otherwise a rider who wants egg would have to set Rav-Pass up just to switch).
-    else ListGroup { row { PayAppRow() }; row { PayModeRow() } }
-    if (!Shown.payments) return
+    else ListGroup { row { PayAppRow() }; if (!PayMode.zuzuOn) row { PayModeRow() } }
+    // With Zuzu there is nothing of Rav-Pass's to show.
+    if (!Shown.payments || PayMode.zuzuOn) return
     SectionHeader(PayApp.current.label())
     PlaceGroup(listOf(
         Place(T("Payment cards", "אמצעי תשלום"), Icons.Rounded.CreditCard, RavPass.paymentCards),
@@ -581,26 +635,40 @@ internal fun PayAppChoice() = ListGroup { row { PayAppRow() } }
 private fun PayAppRow() {
     val ctx = LocalContext.current
     var open by remember { mutableStateOf(false) }
-    ListRow(T("Payment app", "אפליקציית התשלום"), subtitle = PayApp.current.label(),
+    ListRow(T("Payment app", "אפליקציית התשלום"), subtitle = if (PayMode.zuzuOn) T("Zuzu", "זוזו") else PayApp.current.label(),
         leading = { Icon(Icons.Rounded.Wallet, contentDescription = null, tint = K.textSecondary, modifier = Modifier.size(22.dp)) },
         onClick = { open = true })
     if (open) PageSheet({ open = false }) { close ->
         Text(T("Payment app", "אפליקציית התשלום"), style = K.type.title, color = K.text)
         Spacer(Modifier.height(K.gap2))
-        Text(T("Pay buttons open the app you choose. Both work the same in Kav.",
-            "כפתורי התשלום פותחים את האפליקציה שתבחרו. שתיהן עובדות באותה צורה ב-Kav."),
+        Text(T("Pay buttons open the app you choose.", "כפתורי התשלום פותחים את האפליקציה שתבחרו."),
             style = K.type.body, color = K.textSecondary)
         Spacer(Modifier.height(K.gap4))
         for (app in PayApp.entries) {
             ListRow(app.label(),
-                trailing = { androidx.compose.material3.RadioButton(app == PayApp.current, onClick = null) },
+                trailing = { androidx.compose.material3.RadioButton(!PayMode.zuzuOn && app == PayApp.current, onClick = null) },
                 onClick = {
+                    Prefs.setZuzu(ctx, false)
                     PayApp.choose(ctx, app)
                     PayMode.refresh(ctx)
                     uk.noammm.kav.PayEntry.sync(ctx)
                     close { open = false }
                 }, chevron = false)
         }
+        // Zuzu's own launcher icon, read from the installed app (no logo is bundled in Kav); a wallet when it isn't installed.
+        val zuzuIcon = remember { runCatching { ctx.packageManager.getApplicationIcon("il.idf.zuzu").toBitmap(96, 96).asImageBitmap() }.getOrNull() }
+        ListRow(T("Zuzu", "זוזו"),
+            leading = {
+                if (zuzuIcon != null) androidx.compose.foundation.Image(zuzuIcon, contentDescription = null, modifier = Modifier.size(22.dp))
+                else Icon(Icons.Rounded.Wallet, contentDescription = null, tint = K.textSecondary, modifier = Modifier.size(22.dp))
+            },
+            trailing = { androidx.compose.material3.RadioButton(PayMode.zuzuOn, onClick = null) },
+            onClick = {
+                Prefs.setZuzu(ctx, true)
+                PayMode.refresh(ctx)
+                uk.noammm.kav.PayEntry.sync(ctx)
+                close { open = false }
+            }, chevron = false)
     }
 }
 

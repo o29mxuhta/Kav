@@ -391,8 +391,17 @@ private fun weekWays(net: Net, route: Int, ends: Map<Int, Pair<Int, Int>>): List
     fun endsOf(r: Int) = ends[r] ?: byName[lineKey(net, r)]
     val row = foldRoutes(net, (0 until net.nRoutes).filter { sameLine(net, it, route) }, ends, byName)
         .firstOrNull { route in it.routes } ?: return emptyList()
+    // The ministry sometimes codes one line's two directions under numbers that differ by a letter ("30" one way, "30א"
+    // the other): same operator and mode, same number bar the letter, and a shared end.
+    val base = net.rShort[route].trimEnd { it in '\u05d0'..'\u05ea' }
+    val myEnds = row.routes.flatMapTo(HashSet()) { r -> endsOf(r)?.let { listOf(terminusKey(net, it.first), terminusKey(net, it.second)) } ?: emptyList() }
+    val kin = if (base.isEmpty() || net.rType[route] != 3) emptyList() else (0 until net.nRoutes).filter { r ->
+        net.rShort[r] != net.rShort[route] && net.rType[r] == net.rType[route] && net.rShort[r].trimEnd { it in '\u05d0'..'\u05ea' } == base &&
+            net.rAgency.getOrElse(r) { -1 } == net.rAgency.getOrElse(route) { -1 } &&
+            endsOf(r)?.let { terminusKey(net, it.first) in myEnds || terminusKey(net, it.second) in myEnds } == true
+    }
     val byWay = LinkedHashMap<Pair<String, String>, Pair<Int, Pair<Int, Int>>>()
-    for (r in listOf(route) + row.routes) {
+    for (r in listOf(route) + row.routes + kin) {
         val e = endsOf(r) ?: continue
         byWay.putIfAbsent(wayKey(net, e), r to e)
     }
@@ -734,9 +743,9 @@ private fun LineAtStop(net: Net, routes: Set<Int>, stop: Int, last: Boolean, get
     }
 }
 
-// A day's times as chips with the whole time (08:17), four to a row (three with AM/PM), read left to right in either
-// language as the digits are. now: today's clock, so the times gone are dimmed and the next one is in the accent; -1 on
-// another day.
+// A day's times as chips, four to a row (three with AM/PM), as the clock reads them: the whole time, not an hour and its
+// minutes. now: today's clock, so the times gone are dimmed, the next one is in the accent and named in a strip above
+// the grid with how long until it; -1 on another day. Fork-only look (the printed-timetable rows are Noam's).
 @Composable
 private fun DayTimes(times: List<Int>, now: Int) {
     Column(
@@ -748,23 +757,49 @@ private fun DayTimes(times: List<Int>, now: Int) {
             return@Column
         }
         val next = if (now >= 0) times.firstOrNull { it >= now } else null
+        fun label(t: Int): String {
+            val h = (t / 3600) % 24; val m = (t / 60) % 60
+            return if (!Shown.twelveHour) "%02d:%02d".format(java.util.Locale.US, h, m)
+            else "%d:%02d %s".format(java.util.Locale.US, (h + 11) % 12 + 1, m, if (h < 12) "AM" else "PM")
+        }
+        if (next != null) {
+            val mins = ((next - now) / 60).coerceAtLeast(0)
+            val inText = if (mins < 60) T("in $mins min", "בעוד $mins דק׳")
+                else T("in ${mins / 60} h ${mins % 60} min", "בעוד ${mins / 60} שע׳ ${mins % 60} דק׳")
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(K.rTile)).background(K.accent.copy(alpha = .18f))
+                    .padding(horizontal = K.gap3, vertical = K.gap2),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(T("Next \u00b7 $inText", "הבא \u00b7 $inText"), style = K.type.subhead, color = K.accentInk, modifier = Modifier.weight(1f))
+                Text(T.ltr(label(next)), style = K.type.title.tabular, color = K.accentInk)
+            }
+        }
         val perRow = if (Shown.twelveHour) 3 else 4
+        // The times read left to right in either language, as the digits do.
         CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
-            for (row in times.chunked(perRow)) Row(horizontalArrangement = Arrangement.spacedBy(K.gap2)) {
-                for (t in row) Box(
-                    Modifier.weight(1f).clip(RoundedCornerShape(K.rTile)).background(if (t == next) K.accent else K.fillStrong)
-                        .padding(vertical = K.gap2),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        hhmm(t), style = K.type.subhead.tabular.copy(fontWeight = if (t == next) FontWeight.SemiBold else FontWeight.Normal),
-                        maxLines = 1,
-                        color = when {
-                            t == next -> K.onAccent
-                            now >= 0 && t < now -> K.textTertiary
-                            else -> K.text
-                        },
-                    )
+            Column(verticalArrangement = Arrangement.spacedBy(K.gap2)) {
+                for (row in times.chunked(perRow)) Row(horizontalArrangement = Arrangement.spacedBy(K.gap2)) {
+                    for (t in row) {
+                        val isNext = t == next
+                        Box(
+                            Modifier.weight(1f).clip(RoundedCornerShape(K.rTile))
+                                .background(if (isNext) K.accent else K.fillStrong).padding(vertical = K.gap2),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                label(t), style = K.type.subhead.tabular.copy(fontWeight = if (isNext) FontWeight.Bold else FontWeight.Normal),
+                                maxLines = 1,
+                                color = when {
+                                    isNext -> K.onAccent
+                                    now >= 0 && t < now -> K.textTertiary
+                                    else -> K.text
+                                },
+                            )
+                        }
+                    }
+                    // A short last row keeps its chips the size of the rest.
+                    repeat(perRow - row.size) { Spacer(Modifier.weight(1f)) }
                 }
                 // A short last row keeps its chips the size of the rest.
                 repeat(perRow - row.size) { Spacer(Modifier.weight(1f)) }
@@ -1510,7 +1545,7 @@ private fun TimetableLineDetail(model: KavModel, net: Net, route: Int, onBack: (
         ways = withContext(Dispatchers.Default) { weekWays(net, route, ends) }
     }
     var shown by remember(route) { mutableIntStateOf(route) }
-    LinePage(model, net, shown, line, code, failed, onBack, keyRoute = route, weekWays = ways, onWeekWay = { shown = it })
+    LinePage(model, net, shown, if (shown == route) line else null, code, failed, onBack, keyRoute = route, weekWays = ways, onWeekWay = { shown = it })
 }
 
 // A provider's line opened from its list. Where the week has it, the week's version shows while its ways load.
@@ -1922,7 +1957,7 @@ private fun LinePage(
         }
         }
         AnimatedVisibility(
-            all.size > 1 || (line == null && weekWays.size > 1),
+            all.size > 1 || weekWays.size > 1,
             enter = expandVertically(spring(dampingRatio = 1f, stiffness = 500f), expandFrom = Alignment.Top) + fadeIn(tween(200, delayMillis = 60)),
             exit = shrinkVertically(spring(dampingRatio = 1f, stiffness = 500f), shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
         ) {
