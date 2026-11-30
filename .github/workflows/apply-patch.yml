@@ -4,6 +4,6 @@
 "permissions": {"contents": "write"},
 "jobs": {"apply": {"runs-on": "ubuntu-latest", "steps": [
 {"uses": "actions/checkout@v4"},
-{"run": "git config user.name 'Gil Hasson'\ngit config user.email 'o29mxuhta@users.noreply.github.com'\ngit apply --index ci-patch/*extra-privacy.patch\ngit rm -q -r ci-patch\ngit commit -q -m 'Extra Privacy in the app: master switch above Proxy in Settings > Privacy'\ngit push\n"}
+{"run": "git config user.name 'Gil Hasson'\ngit config user.email 'o29mxuhta@users.noreply.github.com'\nfor p in ci-patch/*.patch; do git apply --index --unidiff-zero \"$p\" || git apply --index \"$p\"; done\ngit rm -q -r ci-patch\ngit commit -q -m 'Extra Privacy in the app: compile fix'\ngit push\n"}
 ]}}
 }
