@@ -40,10 +40,10 @@ object ExtraPrivacy {
         serviceHours = p.getBoolean("service", true)
     }
 
-    fun setMaster(on: Boolean) { master = on; prefs?.edit()?.putBoolean("master", on)?.apply() }
-    fun setKeepShapes(on: Boolean) { keepShapes = on; prefs?.edit()?.putBoolean("shapes", on)?.apply() }
-    fun setShapeDays(d: Int) { shapeDays = d; prefs?.edit()?.putInt("days", d)?.apply() }
-    fun setServiceHours(on: Boolean) { serviceHours = on; prefs?.edit()?.putBoolean("service", on)?.apply() }
+    @JvmName("applyMaster") fun setMaster(on: Boolean) { master = on; prefs?.edit()?.putBoolean("master", on)?.apply() }
+    @JvmName("applyKeepShapes") fun setKeepShapes(on: Boolean) { keepShapes = on; prefs?.edit()?.putBoolean("shapes", on)?.apply() }
+    @JvmName("applyShapeDays") fun setShapeDays(d: Int) { shapeDays = d; prefs?.edit()?.putInt("days", d)?.apply() }
+    @JvmName("applyServiceHours") fun setServiceHours(on: Boolean) { serviceHours = on; prefs?.edit()?.putBoolean("service", on)?.apply() }
 
     // The answer to a request: from the phone when it can be, else what `fetch` gets (kept when it's a shape or a line).
     fun around(path: String, at: String, fetch: () -> String): String {
