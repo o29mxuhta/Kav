@@ -326,6 +326,17 @@
             </intent-filter>
             <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="true" />
         </service>
+        <!-- Notification access for the Media extension (Gil's extension repo): it only lets Android list other apps'
+             media sessions to Kav; this service does nothing with notifications. -->
+        <service
+            android:name=".MediaListener"
+            android:exported="true"
+            android:label="Kav media"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
         <service
             android:name=".Checks"
             android:exported="false"
