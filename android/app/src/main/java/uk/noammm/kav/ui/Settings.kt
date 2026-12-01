@@ -135,8 +135,6 @@ fun SettingsScreen(model: KavModel, active: Boolean = true, onClose: () -> Unit)
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = K.gap3)) {
             PayingSettings()
-            // With Zuzu the app has no Rav-Pass discount profile to sit beside this, so the page ends at the payment app.
-            if (!PayMode.zuzuOn) FareProfileGroup(header = Shown.payments)
         }
     }
 
@@ -287,6 +285,9 @@ fun SettingsScreen(model: KavModel, active: Boolean = true, onClose: () -> Unit)
                 }
                 Column(Modifier.padding(horizontal = K.gap1)) {
                     KavPart("settings.page.${open.id}", open.id to headTitle, about, inset = K.gap3) { Column(content = open.content) }
+                    // The fare profile is Kav's own, not paying's: outside the page's part, so an extension that takes over
+                    // the Paying page can't hide it. Kav's prices on every route follow it.
+                    if (open.id == "paying") Column(Modifier.fillMaxWidth().padding(horizontal = K.gap3)) { if (!PayMode.zuzuOn) FareProfileGroup(header = Shown.payments) }
                 }
             }
         }

@@ -354,6 +354,7 @@ internal fun alertStillDue(key: String, journey: ActiveJourney, current: Int, no
         key.startsWith("traffic-") -> waiting() || riding()
         key.startsWith("ride-") -> riding()
         key.startsWith(TURN_KEY) -> step is Step.Walk
+        key.startsWith("leave-") -> leaveStillDue(journey, current, now)
         else -> true
     }
 }
