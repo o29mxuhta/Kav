@@ -1,0 +1,53 @@
+name: Build fork 8
+on:
+  push:
+    branches: ['fork8-build']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Merge Noam's main
+        run: |
+          git config user.name o29mxuhta
+          git config user.email hassonipulus@protonmail.ch
+          git fetch https://github.com/ImNoammm/Kav.git main
+          git log --oneline -1 FETCH_HEAD
+          git merge --no-commit --no-ff FETCH_HEAD || true
+          git diff --name-only --diff-filter=U
+          echo "aW1wb3J0IHJlLHN5cwpCPSdhbmRyb2lkL2FwcC9zcmMvbWFpbi9qYXZhL3VrL25vYW1tbS9rYXYvJwpkZWYgcmVzKHBhdGgsIGZuKToKICAgIHM9b3BlbihCK3BhdGgpLnJlYWQoKQogICAgcGF0PXJlLmNvbXBpbGUocic8PDw8PDw8IFteXG5dKlxuKC4qPyk9PT09PT09XG4oLio/KT4+Pj4+Pj4gW15cbl0qXG4nLHJlLlMpCiAgICBpPVswXQogICAgZGVmIHIobSk6CiAgICAgICAgaVswXSs9MTsgcmV0dXJuIGZuKGlbMF0sbS5ncm91cCgxKSxtLmdyb3VwKDIpKQogICAgcz1wYXQuc3ViKHIscyk7IG9wZW4oQitwYXRoLCd3Jykud3JpdGUocyk7IHJldHVybiBpWzBdCmRlZiBzYXZlZChpLGEsYik6CiAgICBpZiBpIGluICgxLDIpOiByZXR1cm4gYStiCiAgICBpZiBpPT0zOiByZXR1cm4gIiAgICAgICAgICAgICAgICBvLm9wdEludChcImZyb21cIikuY29lcmNlSW4oMCwgMTQzOSksIG8ub3B0SW50KFwidG9cIikuY29lcmNlSW4oMCwgMTQzOSksIHRvd2FyZCA9IHRvd2FyZCwgcGlja2VkID0gZW5kcyhcInBpY2tlZFwiKSxcbiAgICAgICAgICAgICAgICBsYXN0UmlkZSA9IG8ub3B0Qm9vbGVhbihcImxhc3RcIiksXG4gICAgICAgICAgICAgICAgd2Fybk1pbiA9IG8ub3B0SW50KFwid2Fybk1pblwiLCAyMCkuY29lcmNlSW4oNSwgMTIwKSxcbiIKICAgIHJhaXNlIFN5c3RlbUV4aXQoInVuZXhwZWN0ZWQgaHVuayIpCmFzc2VydCByZXMoJ2RhdGEvU2F2ZWQua3QnLHNhdmVkKT09Mwphc3NlcnQgcmVzKCd1aS9BbGVydFNoZWV0Lmt0JyxsYW1iZGEgaSxhLGI6IGErIiAgICAgICAgICAgICAgICAgICAgICAgICAgICBsYXN0UmlkZSA9IGxhc3RSaWRlLFxuICAgICAgICAgICAgICAgICAgICAgICAgICAgIHdhcm5NaW4gPSB3YXJuTWluLFxuIik9PTEKYXNzZXJ0IHJlcygndWkvU2V0dGluZ3Mua3QnLGxhbWJkYSBpLGEsYjogYik9PTEKcz1vcGVuKEIrJ3VpL1NldHRpbmdzLmt0JykucmVhZCgpCm9sZD0neyBGYXJlUHJvZmlsZUdyb3VwKGhlYWRlciA9IFNob3duLnBheW1lbnRzKSB9Jwphc3NlcnQgcy5jb3VudChvbGQpPT0xCm9wZW4oQisndWkvU2V0dGluZ3Mua3QnLCd3Jykud3JpdGUocy5yZXBsYWNlKG9sZCwneyBpZiAoIVBheU1vZGUuenV6dU9uKSBGYXJlUHJvZmlsZUdyb3VwKGhlYWRlciA9IFNob3duLnBheW1lbnRzKSB9JykpCg==" | base64 -d > /tmp/resolve.py
+          python3 /tmp/resolve.py
+          if grep -rn '^<<<<<<<' android; then exit 1; fi
+          git add -A
+          git commit -q -m "Merge Noam's main into the fork (5.2.5-fork.8)"
+          git push origin HEAD:fork8-build
+      - name: Fixed signing key
+        env:
+          KS: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          test -n "$KS"
+          echo "$KS" | base64 -d > "$RUNNER_TEMP/debug.keystore"
+      - name: Assemble debug APK
+        working-directory: android
+        env:
+          KAV_DEBUG_KEYSTORE: ${{ runner.temp }}/debug.keystore
+        run: ./gradlew :app:assembleDebug -PkavDevId=dev -PkavVersionName=5.2.5-fork.8 --console=plain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kav-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+      - name: Publish pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk app-debug.apk
+          gh release create v5.2.5-fork.8 app-debug.apk --prerelease --target "$(git rev-parse HEAD)" --title "Kav-Dev 5.2.5-fork.8" --notes "Fork 5.2.5-fork.7 (the QR ticket button on the trip page, Extra Privacy in-app, the 154 and 163 changes) merged with Noam's latest main: last-ride warning for line alerts (122), Gil's leave-now with Noam's review changes (127, 117), the old/new Home switch (141), the shared trip page steps (121, 136), a confirmation before ending a trip (157), and small fixes. Noam's code wins where both changed the same lines; the alert sheet keeps both the picked-stations choice and the last-ride warning. Still versioned 5.2.5 like Noam's main. Not tried on a phone yet. Installs over the previous fork build (same package and key)."
