@@ -1,0 +1,46 @@
+name: Build fork 7
+on:
+  push:
+    branches: ['fork7-build']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Apply the change
+        run: |
+          test "$(git rev-parse HEAD~0)" != ""
+          echo "ZGlmZiAtLWdpdCBhL2FuZHJvaWQvYXBwL3NyYy9tYWluL2phdmEvdWsvbm9hbW1tL2thdi91aS9OYXZpZ2F0ZS5rdCBiL2FuZHJvaWQvYXBwL3NyYy9tYWluL2phdmEvdWsvbm9hbW1tL2thdi91aS9OYXZpZ2F0ZS5rdAppbmRleCBjMzM4N2M0Li5lMzA5ODVhIDEwMDY0NAotLS0gYS9hbmRyb2lkL2FwcC9zcmMvbWFpbi9qYXZhL3VrL25vYW1tbS9rYXYvdWkvTmF2aWdhdGUua3QKKysrIGIvYW5kcm9pZC9hcHAvc3JjL21haW4vamF2YS91ay9ub2FtbW0va2F2L3VpL05hdmlnYXRlLmt0CkBAIC0zOSw2ICszOSw3IEBAIGltcG9ydCBhbmRyb2lkeC5jb21wb3NlLnVpLkFic29sdXRlQWxpZ25tZW50CiBpbXBvcnQgYW5kcm9pZHguY29tcG9zZS51aS5Nb2RpZmllcgogaW1wb3J0IGFuZHJvaWR4LmNvbXBvc2UudWkuZHJhdy5jbGlwCiBpbXBvcnQgYW5kcm9pZHguY29tcG9zZS5tYXRlcmlhbC5pY29ucy5JY29ucworaW1wb3J0IGFuZHJvaWR4LmNvbXBvc2UubWF0ZXJpYWwuaWNvbnMucm91bmRlZC5RckNvZGVTY2FubmVyCiBpbXBvcnQgYW5kcm9pZHguY29tcG9zZS5tYXRlcmlhbC5pY29ucy5hdXRvbWlycm9yZWQucm91bmRlZC5BcnJvd0ZvcndhcmQKIGltcG9ydCBhbmRyb2lkeC5jb21wb3NlLm1hdGVyaWFsLmljb25zLmF1dG9taXJyb3JlZC5yb3VuZGVkLkxvZ2luCiBpbXBvcnQgYW5kcm9pZHguY29tcG9zZS5tYXRlcmlhbC5pY29ucy5hdXRvbWlycm9yZWQucm91bmRlZC5Mb2dvdXQKQEAgLTMwNSw2ICszMDYsMTggQEAgZnVuIE5hdmlnYXRlU2NyZWVuKAogICAgIC8vIFdoZXJlIHRoZSBtYXAgc2hvd3MgYW5kIGZvbGxvd3MgeW91OiB0aGUgbGFzdCBzaGFycCBmaXgsIG9yIGEgcm91Z2ggb25lIHRoYXQgY2FtZSB3ZWxsIGFmdGVyIGl0LgogICAgIHZhbCBzZWVuID0gbW9kZWwucm91Z2hGaXg/LnRha2VJZiB7IHJvdWdoIC0+IGZpeCA9PSBudWxsIHx8IHJvdWdoLmF0ID4gZml4LmF0ICsgMTAgfSA/OiBmaXgKICAgICB2YWwgY3VycmVudFN0ZXAgPSBtb2RlbC5qb3VybmV5U3RlcC5jb2VyY2VJbigwLCBzdGVwcy5sYXN0SW5kZXgpCisgICAgLy8gVGhlIHRpY2tldCByZWFkIGZvciBhIHJpZGUgb2YgdGhpcyB0cmlwICh0aGUgY29taW5nIG9uZSBmaXJzdCksIHdoZW4gaXQgaGFzIGJlZW4gcGFpZCBmb3IuCisgICAgdmFsIGxpdmVOb3cgPSBsaXZlVGlja2V0cygpCisgICAgdmFsIHRyaXBUaWNrZXQgPSBpZiAoam91cm5leSA9PSBudWxsIHx8ICFUaWNrZXRWaWV3LnN1cHBvcnRlZCgpKSBudWxsIGVsc2UgcnVuIHsKKyAgICAgICAgdmFsIHJpZGVzID0gc3RlcHMuZmlsdGVySXNJbnN0YW5jZTxTdGVwLlJpZGU+KCkKKyAgICAgICAgdmFsIG9yZGVyID0gcmlkZXMuZmlsdGVyIHsgc3RlcHMuaW5kZXhPZihpdCkgPj0gY3VycmVudFN0ZXAgfSArIHJpZGVzLmZpbHRlciB7IHN0ZXBzLmluZGV4T2YoaXQpIDwgY3VycmVudFN0ZXAgfQorICAgICAgICB2YWwgcmVzb2x2ZWQgPSBqb3VybmV5LnJlc29sdmVkCisgICAgICAgIG9yZGVyLmZpcnN0Tm90TnVsbE9mT3JOdWxsIHsgc3QgLT4KKyAgICAgICAgICAgIHZhbCByaWRlID0gYm9hcmRpbmdDaG9pY2Uoc3QucmlkZSwgc3Qud2FpdCwgY2hvc2VuW3N0LmxlZ0luZGV4XSA/OiAwKS5maXJzdAorICAgICAgICAgICAgbGl2ZU5vdy5maWx0ZXIgeyBUaWNrZXRWaWV3Lm1hdGNoZXMoaXQsIFJhdlBhc3Muc2VjdGlvbihyaWRlLCByZXNvbHZlZCksIHJlc29sdmVkLmxpbmUocmlkZS5saW5lSWQpPy5udW1iZXIsIHJpZGUuZGVwICogMTAwMCkgfQorICAgICAgICAgICAgICAgIC5tYXhCeU9yTnVsbCB7IGl0LnJlYWRBdCB9CisgICAgICAgIH0KKyAgICB9CiAgICAgLy8gVGhlIHJpZGUgd2FpdGVkIGZvciBub3csIG9yIG5leHQgYmVmb3JlIGFueSByaWRlICh3YWxraW5nIHRvIHRoZSBzdG9wIGNvdW50cyksIHdoaWNoZXZlciBwYWdlIGlzIGxvb2tlZCBhdDogb24gdGhlCiAgICAgLy8gbWFwIGl0cyBidXMgaXMgdGhlIHNvb25lc3Qgb2YgaXRzIGxpbmUgdG8gY29tZS4KICAgICB2YWwgd2FpdGluZ0ZvciA9IHN0ZXBzLmRyb3AoY3VycmVudFN0ZXApLnRha2VXaGlsZSB7IGl0ICFpcyBTdGVwLlJpZGUgfS5maXJzdE9yTnVsbCB7IGl0IGlzIFN0ZXAuV2FpdCB9CkBAIC00NzgsNiArNDkxLDExIEBAIGZ1biBOYXZpZ2F0ZVNjcmVlbigKICAgICAgICAgICAgICAgICAgICAgICAgIExpdmVUZXh0KCIke2R1ck1pbnV0ZXMobWluc0xlZnQoYXJyaXZlIC0gbm93KS50b0ludCgpKX0gwrcgJHtobS5mb3JtYXQoRGF0ZShhcnJpdmUgKiAxMDAwKSl9IiwKICAgICAgICAgICAgICAgICAgICAgICAgICAgICBzdHlsZSA9IEsudHlwZS5zdWJoZWFkLnRhYnVsYXIsIG1heExpbmVzID0gMSkKICAgICAgICAgICAgICAgICAgICAgfQorICAgICAgICAgICAgICAgICAgICAvLyBQYWlkIGZvcjogdGhlIHRyaXAncyB0aWNrZXQgaW4gb25lIHRhcCwgZm9yIGFuIGluc3BlY3Rvci4gV2l0aG91dCBhIHRpY2tldCBmb3Igb25lIG9mIGl0cyByaWRlcywgbm8gYnV0dG9uLgorICAgICAgICAgICAgICAgICAgICB0cmlwVGlja2V0Py5sZXQgeyB0IC0+CisgICAgICAgICAgICAgICAgICAgICAgICBLYXZJY29uQnV0dG9uKEljb25zLlJvdW5kZWQuUXJDb2RlU2Nhbm5lciwgVCgiU2hvdyB0aWNrZXQiLCAi15TXpteS16og15TXm9eo15jXmdehIiksIHsgb3BlblRpY2tldChudWxsLCB0LmtleSkgfSwgdGludCA9IEsudGV4dCkKKyAgICAgICAgICAgICAgICAgICAgICAgIFNwYWNlcihNb2RpZmllci53aWR0aChLLmdhcDMpKQorICAgICAgICAgICAgICAgICAgICB9CiAgICAgICAgICAgICAgICAgICAgIC8vIFdoZXRoZXIgS2F2IHNwZWFrcyBvbiB0aGlzIHRyaXAsIGF0IGEgZ2xhbmNlOyBpdCBvcGVucyB0aGUgdHJpcCdzIHZvaWNlLiBUaGUgc3BlYWtlciBmYWNlcyB0aGUKICAgICAgICAgICAgICAgICAgICAgLy8gc2FtZSB3YXkgaW4gSGVicmV3IGFzIHRoZSBvbmUgaW4gdGhhdCBzaGVldC4KICAgICAgICAgICAgICAgICAgICAgQ29tcG9zaXRpb25Mb2NhbFByb3ZpZGVyKGFuZHJvaWR4LmNvbXBvc2UudWkucGxhdGZvcm0uTG9jYWxMYXlvdXREaXJlY3Rpb24gcHJvdmlkZXMgYW5kcm9pZHguY29tcG9zZS51aS51bml0LkxheW91dERpcmVjdGlvbi5MdHIpIHsK" | base64 -d > /tmp/pr.patch
+          git apply --index /tmp/pr.patch
+          git config user.name o29mxuhta
+          git config user.email hassonipulus@protonmail.ch
+          git commit -q -m "Fork 5.2.5-fork.7: fork.6 plus the QR ticket button on the trip page"
+          git push origin HEAD:fork7-build
+      - name: Fixed signing key
+        env:
+          KS: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          test -n "$KS"
+          echo "$KS" | base64 -d > "$RUNNER_TEMP/debug.keystore"
+      - name: Assemble debug APK
+        working-directory: android
+        env:
+          KAV_DEBUG_KEYSTORE: ${{ runner.temp }}/debug.keystore
+        run: ./gradlew :app:assembleDebug -PkavDevId=dev -PkavVersionName=5.2.5-fork.7 --console=plain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kav-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+      - name: Publish pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk app-debug.apk
+          gh release create v5.2.5-fork.7 app-debug.apk --prerelease --target "$(git rev-parse HEAD)" --title "Kav-Dev 5.2.5-fork.7" --notes "Fork 5.2.5-fork.6 plus a ticket button on the trip page: when a ticket was issued for one of the trip's rides (read from Rav-Pass), a QR button in the top bar, next to the volume button, opens the ticket screen with its code for an inspector. No ticket, no button. Not tried on a phone yet."
