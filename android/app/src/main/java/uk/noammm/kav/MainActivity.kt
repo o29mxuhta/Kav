@@ -314,8 +314,9 @@ class MainActivity : ComponentActivity() {
         if (fresh) intent?.getStringExtra(TicketReader.EXTRA_TICKET)?.let { TicketStore.opened = it }
         if (fresh) PayEntry.take(this, intent)
         if (fresh) ExtWidgets.take(this, intent)
-        // A force stop drops the line alerts' alarm.
+        // A force stop drops the alerts' alarms.
         LineAlerts.reschedule(this)
+        LastBus.reschedule(this)
         // Updates in the background, which must know when Kav is in front so as not to run then.
         Checks.watch(this)
         setContent {
@@ -557,6 +558,7 @@ class KavModel(net: Net? = null, ctx: Context? = null) : ViewModel() {
         lineAlerts = alerts
         Prefs.setLineAlerts(ctx, alerts)
         LineAlerts.reschedule(ctx)
+        LastBus.reschedule(ctx)
     }
 
     var stationStop by mutableIntStateOf(-1)
@@ -650,6 +652,7 @@ class KavModel(net: Net? = null, ctx: Context? = null) : ViewModel() {
         savedLines = Prefs.savedLines(ctx)
         lineAlerts = Prefs.lineAlerts(ctx)
         LineAlerts.reschedule(ctx)
+        LastBus.reschedule(ctx)
         filters = Prefs.filters(ctx)
         K.accent = Color(Prefs.accent(ctx))
         K.applyTheme(Prefs.look(ctx))
@@ -2095,6 +2098,8 @@ object Prefs {
     // Stops' photos from Street View (StopPhotos): on until the rider turns them off.
     fun stopPhotos(ctx: Context): Boolean = store(ctx).getBoolean("stopPhotos", true)
     fun setStopPhotos(ctx: Context, on: Boolean) = store(ctx).edit().putBoolean("stopPhotos", on).apply()
+    fun confirmEndTrip(ctx: Context): Boolean = store(ctx).getBoolean("confirmEndTrip", true)
+    fun setConfirmEndTrip(ctx: Context, on: Boolean) = store(ctx).edit().putBoolean("confirmEndTrip", on).apply()
 
     // Both off in the F-Droid build (BuildConfig.UPDATER), which F-Droid updates.
     fun updatePrompts(ctx: Context): Boolean = BuildConfig.UPDATER && store(ctx).getBoolean("updatePrompts", true)

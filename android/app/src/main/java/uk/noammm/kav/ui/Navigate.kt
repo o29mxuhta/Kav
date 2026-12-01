@@ -98,6 +98,8 @@ internal sealed class Step {
         // The first ride, when the trip starts at its stop with no walk to it, with its wait and leg: the card then names
         // that stop, its number and platform, as a walk's card does.
         val board: Transit.Leg? = null, val boardWait: Transit.Leg? = null, val boardLeg: Int = -1,
+        // The walk to the first ride, when the route begins with one, for the time to leave.
+        val leave: LeavePlan? = null,
     ) : Step()
     class Walk(
         val leg: Transit.Leg, val toStop: Int, val toRide: Transit.Leg?,
@@ -134,7 +136,7 @@ internal fun buildSteps(trip: Transit.Itinerary, fromLabel: String, toLabel: Str
     val all = trip.legs
     val whole = all.flatMap { it.shape }
     val out = ArrayList<Step>()
-    out.add(Step.Start(fromLabel, trip.dep, all.firstOrNull { it.shape.isNotEmpty() }?.shape ?: whole))
+    out.add(Step.Start(fromLabel, trip.dep, all.firstOrNull { it.shape.isNotEmpty() }?.shape ?: whole, leave = leavePlan(trip)))
 
     all.forEachIndexed { i, l ->
         when (l.kind) {
@@ -432,6 +434,9 @@ fun NavigateScreen(
 
     // The trip's voice (OnTheWayChoices), in a sheet from the header.
     var tripSettings by remember { mutableStateOf(false) }
+    var confirmEnd by remember { mutableStateOf(false) }
+    val stopNow = onStop
+    val onStop: () -> Unit = { if (Prefs.confirmEndTrip(ctx)) confirmEnd = true else stopNow() }
     var voiceChanged by remember { mutableIntStateOf(0) }
     val speaks = remember(voiceChanged) { Prefs.spokenAlerts(ctx) || Prefs.spokenTurns(ctx) }
     val liquid = rememberLiquidBackdrop()
@@ -566,6 +571,7 @@ fun NavigateScreen(
                 }
                 }
             }
+            if (confirmEnd) StartDialog(onDismissRequest = { confirmEnd = false }) { Column(Modifier.fillMaxWidth().panel(K.rCard, solid = true).padding(K.gap5), verticalArrangement = Arrangement.spacedBy(K.gap4)) { Text(T("End the trip?", "לסיים את הנסיעה?"), style = K.type.title); Text(T("The route won't be kept.", "המסלול לא יישמר."), style = K.type.subhead); Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(K.gap2)) { KavButton(T("Keep going", "להמשיך"), { confirmEnd = false }, Modifier.weight(1f).heightIn(min = 52.dp), style = ButtonStyle.Secondary); KavButton(T("End trip", "סיום נסיעה"), { confirmEnd = false; stopNow() }, Modifier.weight(1f).heightIn(min = 52.dp)) } } }
             if (tripSettings) BottomSheet({ tripSettings = false }, scrolls = true) { close ->
                 SheetHeader(T("Voice", "הקראה"), { close { tripSettings = false } })
                 OnTheWayChoices { voiceChanged++ }
@@ -770,7 +776,17 @@ internal fun StepCard(
                 )
                 Spacer(Modifier.height(K.gap2))
             } else Text(placeLabel(step.label), style = K.type.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(T("Leave at ${hm.format(Date(step.time * 1000))}", "יציאה בשעה ${hm.format(Date(step.time * 1000))}"), fontSize = 12.sp, color = K.dim)
+            val leave = step.leave
+            if (leave != null && leaveNowDue(leave, r, chosen, now)) {
+                // The time has come, and it stands out.
+                Text(
+                    T("Leave now", "יציאה עכשיו"), style = K.type.headline, color = K.onAccent,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(K.rTile)).background(K.accent).padding(horizontal = K.gap3, vertical = K.gap2),
+                )
+            } else {
+                val at = if (leave != null) leaveAt(leave, r, chosen) else step.time
+                Text(T("Leave at ${hm.format(Date(at * 1000))}", "יציאה בשעה ${hm.format(Date(at * 1000))}"), fontSize = 12.sp, color = K.dim)
+            }
             // A trip starting at its station: the train is paid at the gates, before its waiting card.
             if (pay && board != null && step.boardLeg >= 0 && RavPass.section(board, r) == RavPass.Section.TRAIN) {
                 val ride = boardingChoice(board, step.boardWait, chosen[step.boardLeg] ?: 0).first
