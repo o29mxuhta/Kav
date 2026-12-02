@@ -1,4 +1,4 @@
-name: Build issue 167 PR branch and fork candidate
+name: Add train off-track fix to PR branch
 on:
   push:
     branches: ['build/issue-167']
@@ -9,58 +9,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Add the bus-gone fix to fix/issue-167-and-pip
+      - name: Add the train off-track fix to fix/issue-167-and-pip
         run: |
           git config user.name o29mxuhta
           git config user.email hassonipulus@protonmail.ch
           git fetch --quiet origin fix/issue-167-and-pip
           git checkout -b fix/issue-167-and-pip FETCH_HEAD
           git log --oneline -1
-          echo "RnJvbSA1NzA2NzgzODZhNWRhMDUzZWJhODViOTZkZTMwZTg5NmYxMjA0ODY0IE1vbiBTZXAgMTcgMDA6MDA6MDAgMjAwMQpGcm9tOiBvMjlteHVodGEgPGhhc3NvbmlwdWx1c0Bwcm90b25tYWlsLmNoPgpEYXRlOiBXZWQsIDIgRGVjIDIwMjYgMTA6Mjk6MjUgKzAyMDAKU3ViamVjdDogW1BBVENIXSBNaXNzZWQgYnVzOiBjYWxsIGl0IGdvbmUgZnJvbSBhIGZyZXNoIHJlcG9ydCBkb3duIHRoZSByb2FkCiBldmVuIHdoZW4gdGhlIHN0b3AncyBsaXN0aW5nIGxpbmdlcnMgKHBhcnQgb2YgIzE2NykKCi0tLQogYW5kcm9pZC9hcHAvc3JjL21haW4vamF2YS91ay9ub2FtbW0va2F2L3VpL1JlcGxhbi5rdCB8IDEwICsrKysrKystLS0KIDEgZmlsZSBjaGFuZ2VkLCA3IGluc2VydGlvbnMoKyksIDMgZGVsZXRpb25zKC0pCgpkaWZmIC0tZ2l0IGEvYW5kcm9pZC9hcHAvc3JjL21haW4vamF2YS91ay9ub2FtbW0va2F2L3VpL1JlcGxhbi5rdCBiL2FuZHJvaWQvYXBwL3NyYy9tYWluL2phdmEvdWsvbm9hbW1tL2thdi91aS9SZXBsYW4ua3QKaW5kZXggNmRlMTlkMy4uMTM5YWVlZCAxMDA2NDQKLS0tIGEvYW5kcm9pZC9hcHAvc3JjL21haW4vamF2YS91ay9ub2FtbW0va2F2L3VpL1JlcGxhbi5rdAorKysgYi9hbmRyb2lkL2FwcC9zcmMvbWFpbi9qYXZhL3VrL25vYW1tbS9rYXYvdWkvUmVwbGFuLmt0CkBAIC0yMTIsMTIgKzIxMiwxNiBAQCBwcml2YXRlIGZ1biBsZWdzS2VwdChzdGVwOiBTdGVwLCB0cmlwOiBUcmFuc2l0Lkl0aW5lcmFyeSk6IEludCB7CiB9CiAKIC8vIFRoZSBwbGFuJ3MgYnVzIGhhcyBnb25lIHBhc3QgdGhlIHJpZGVyJ3Mgc3RvcCB3aXRob3V0IHRoZW06IGl0IHdhcyByZXBvcnRlZCwgbGF0ZWx5IGFuZCBvbiBpdHMgcm9hZCwgd2VsbCBwYXN0IHRoZQotLy8gc3RvcCwgd2hpY2ggbm8gbG9uZ2VyIGxpc3RzIGl0LCBhbmQgdGhlIHJpZGVyJ3Mgb3duIGZpeCwgdGFrZW4gbm8gZWFybGllciB0aGFuIHRoYXQgcmVwb3J0LCBoYXMgdGhlbSB3ZWxsIGJlaGluZCBpdC4KLS8vIEEgYnVzIGRvZXNuJ3QgZ28gYmFjaywgc28gYXQgdGhhdCBmaXggaXQgd2FzIGFoZWFkIG9mIHRoZW06IHRoZXkgYXJlbid0IG9uIGl0LgorLy8gc3RvcCwgYW5kIHRoZSByaWRlcidzIG93biBmaXgsIHRha2VuIG5vIGVhcmxpZXIgdGhhbiB0aGF0IHJlcG9ydCwgaGFzIHRoZW0gd2VsbCBiZWhpbmQgaXQuIEEgYnVzIGRvZXNuJ3QgZ28gYmFjaywKKy8vIHNvIGF0IHRoYXQgZml4IGl0IHdhcyBhaGVhZCBvZiB0aGVtOiB0aGV5IGFyZW4ndCBvbiBpdC4gVGhlIHN0b3AncyBvd24gbGlzdGluZyBvZiB0aGUgYnVzIHZldG9lcyB0aGlzLCBidXQgb25seQorLy8gd2hpbGUgaXQncyBhdCBsZWFzdCBhcyBmcmVzaCBhcyB0aGF0IHJlcG9ydDogYW4gb2xkZXIgb25lIGlzIHRoZSBmZWVkJ3MgbWVtb3J5IG9mIHRoZSBidXMgYmVpbmcgdGhlcmUsIHdoaWNoIGNhbgorLy8gbGluZ2VyIGxvbmcgYWZ0ZXIgaXQgbGVmdC4KIGludGVybmFsIGZ1biBidXNHb25lKHJpZGU6IFRyYW5zaXQuTGVnLCByOiBUcmFuc2l0LlJlc29sdmVkLCByaWRlcjogRml4LCBub3c6IExvbmcpOiBCb29sZWFuIHsKICAgICB2YWwgc2hhcGUgPSByaWRlLnNoYXBlCi0gICAgaWYgKHNoYXBlLnNpemUgPCAyIHx8IHIubGl2ZVtUcmFuc2l0LkFycml2YWxLZXkocmlkZS5mcm9tU3RvcCwgcmlkZS50cmlwSWQpXSAhPSBudWxsKSByZXR1cm4gZmFsc2UKKyAgICBpZiAoc2hhcGUuc2l6ZSA8IDIpIHJldHVybiBmYWxzZQogICAgIHZhbCBidXMgPSBidXNPbihyaWRlLCByLCByaWRlLnRyaXBJZCk/LnRha2VJZiB7IG5vdyAtIGl0LnNhbXBsZVV0YyA8PSBCVVNfRlJFU0hfUyAmJiByaWRlci5hdCA+PSBpdC5zYW1wbGVVdGMgfSA/OiByZXR1cm4gZmFsc2UKKyAgICB2YWwgYXRTdG9wID0gci5saXZlW1RyYW5zaXQuQXJyaXZhbEtleShyaWRlLmZyb21TdG9wLCByaWRlLnRyaXBJZCldCisgICAgaWYgKGF0U3RvcCAhPSBudWxsICYmIGF0U3RvcC5zYW1wbGVVdGMgPj0gYnVzLnNhbXBsZVV0YykgcmV0dXJuIGZhbHNlCiAgICAgaWYgKGRpc3RhbmNlVG9QYXRoKGJ1cy5sYXQsIGJ1cy5sb24sIHNoYXBlKSA+IE9OX1JPQURfTSkgcmV0dXJuIGZhbHNlCiAgICAgdmFsIGFoZWFkID0gYWxvbmdQYXRoKGJ1cy5sYXQsIGJ1cy5sb24sIHNoYXBlKQogICAgIHJldHVybiBhaGVhZCA+PSBQQVNUX1NUT1BfTSAmJiBhbG9uZ1BhdGgocmlkZXIubGF0LCByaWRlci5sb24sIHNoYXBlKSArIEJFSElORF9NICsgMyAqIHJpZGVyLnNsYWNrIDwgYWhlYWQKLS0gCjIuMzQuMQoK" | base64 -d | git am
+          echo "RnJvbSA0ZWRjYzQ5ZTc2OGY4MDBmYTVlOWJiOTgzY2E2MzM1YzZjNjljMzZmIE1vbiBTZXAgMTcgMDA6MDA6MDAgMjAwMQpGcm9tOiBvMjlteHVodGEgPGhhc3NvbmlwdWx1c0Bwcm90b25tYWlsLmNoPgpEYXRlOiBXZWQsIDIgRGVjIDIwMjYgMTA6NTg6NDQgKzAyMDAKU3ViamVjdDogW1BBVENIXSBUcmFpbnM6IGxlYXZlIG91dCBhIHRyYWluIHRoZSBmZWVkIHB1dHMgb3ZlciAyIGttIGZyb20gaXRzCiB0cmFjayAoYSB0cmFpbiBvdXQgYXQgc2VhKSwgcGFydCBvZiAjMTY3CgotLS0KIHNlcnZlci9saXZlLnB5IHwgMTIgKysrKysrKysrKysrCiAxIGZpbGUgY2hhbmdlZCwgMTIgaW5zZXJ0aW9ucygrKQoKZGlmZiAtLWdpdCBhL3NlcnZlci9saXZlLnB5IGIvc2VydmVyL2xpdmUucHkKaW5kZXggYTJkMjAyMS4uNzczMDU5ZSAxMDA2NDQKLS0tIGEvc2VydmVyL2xpdmUucHkKKysrIGIvc2VydmVyL2xpdmUucHkKQEAgLTE4NTAsNiArMTg1MCw3IEBAIGRlZiB0YWtlX3NuYXBzaG90KCk6CiAgICAgICAgIHRyeToKICAgICAgICAgICAgIGRvYyA9IHdpdGhfd2Vla2VuZF9idXNlcyhhc2sodXJsLCAiTW9uaXRvcmluZ1JlZj1BbGxBY3RpdmVUcmlwc0ZpbHRlciZTdG9wVmlzaXREZXRhaWxMZXZlbD1ub3JtYWwiLCA2MCkpCiAgICAgICAgICAgICBhdCwgcm93cyA9IHZpc2l0cyhkb2MpCisgICAgICAgICAgICByb3dzID0gW3JvdyBmb3Igcm93IGluIHJvd3MgaWYgbm90IHRyYWluX29mZl90cmFjayhyb3dbMF0sIHJvd1syXSwgcm93WzNdKV0KICAgICAgICAgZXhjZXB0IEV4Y2VwdGlvbiBhcyBlOgogICAgICAgICAgICAgZXJyb3JzLmFwcGVuZChmIntzb3VyY2V9OiB7ZX0iKQogICAgICAgICAgICAgY29udGludWUKQEAgLTI4NDEsNiArMjg0MiwxNyBAQCBkZWYgb2ZmX3JvdXRlKHJvdXRlLCBsYXQsIGxvbik6CiAgICAgcmV0dXJuIGJlc3Qgb3IgMAogCiAKK1RSQUlOX09GRl9UUkFDSyA9IGludChvcy5lbnZpcm9uLmdldCgiVFJBSU5fT0ZGX1RSQUNLIiwgIjIwMDAiKSkgICMgbWV0cmVzIGZyb20gaXRzIHRyYWNrIHRoYXQgYSB0cmFpbiBpcyBvZmYgaXQKKworCitkZWYgdHJhaW5fb2ZmX3RyYWNrKHJvdXRlLCBsYXQsIGxvbik6CisgICAgIiIiV2hldGhlciBhIHRyYWluJ3MgcmVwb3J0ZWQgcGxhY2UgaXMgb3ZlciBUUkFJTl9PRkZfVFJBQ0sgZnJvbSBpdHMgcm91dGUncyB0cmFjayAoY2F0YWxvZ1sic2hhcGVzIl0sIG1hdGNoZWQgdG8KKyAgICBPcGVuU3RyZWV0TWFwJ3MgcmFpbHdheSk6IHRoZSBtaW5pc3RyeSdzIGZlZWQgc29tZXRpbWVzIHB1dHMgb25lIG91dCBhdCBzZWEuIFN1Y2ggYSBwbGFjZSBpcyBsZWZ0IG91dCwgc28gdGhlIHRyYWluCisgICAgaXNuJ3QgZHJhd24gdGhlcmUuIEEgcm91dGUgd2l0aCBubyB0cmFjaywgb3IgYSB2ZWhpY2xlIHRoYXQgaXNuJ3QgYSB0cmFpbiwgaXMgbmV2ZXIgb2ZmIGl0LiIiIgorICAgIGxpbmUgPSBjYXRhbG9nWyJsaW5lcyJdLmdldChyb3V0ZSkKKyAgICByZXR1cm4gbGluZSBpcyBub3QgTm9uZSBhbmQgbGluZVs2XSA9PSAyIGFuZCBUUkFJTl9PRkZfVFJBQ0sgPiAwIGFuZCBvZmZfcm91dGUocm91dGUsIGxhdCwgbG9uKSA+IFRSQUlOX09GRl9UUkFDSworCisKIGRlZiBvZmZfdHJpcChyb3V0ZSwgc2luY2UsIGxhdCwgbG9uLCBub3cpOgogICAgICIiIldoZXRoZXIgYSBidXMgaXNuJ3QgcnVubmluZyBpdHMgdHJpcDogaXQgaGFzIG5hbWVkIHRoZSBzYW1lIHN0b3AgZm9yIFNUVUNLIChzaW5jZSB3aGVuIGl0IGZpcnN0IGRpZCkgYW5kIGlzIG92ZXIKICAgICBPRkZfUk9VVEUgZnJvbSBpdHMgcm91dGUncyByb2FkLiBOZWFybHkgZXZlcnkgYnVzIHBhc3QgaXRzIGZpcnN0IHN0b3AgaXMgd2l0aGluIDIwMCBtIG9mIGl0cyByb3V0ZSdzIHJvYWQ7IG9uZSBmYXIKLS0gCjIuMzQuMQoK" | base64 -d | git am
           git log --oneline -2
           git diff --stat HEAD~1
-      - name: Compile check (PR branch + the bus-gone fix)
-        working-directory: android
-        run: ./gradlew :app:assembleDebug --console=plain
+      - name: Syntax check (server is Python; the app is untouched by this fix)
+        run: python3 -m py_compile server/live.py
       - name: Push branch
         run: git push origin fix/issue-167-and-pip
-  fork-apk:
-    needs: pr-branch
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Merge the fixes onto the fork.10 lineage
-        run: |
-          git config user.name o29mxuhta
-          git config user.email hassonipulus@protonmail.ch
-          git fetch --quiet origin tag v5.2.5-fork.10
-          git checkout -b fork12-candidate v5.2.5-fork.10
-          git merge --no-edit origin/fix/issue-167-and-pip
-          git diff v5.2.5-fork.10 --stat
-      - name: Fixed signing key
-        env:
-          KS: ${{ secrets.DEBUG_KEYSTORE_B64 }}
-        run: |
-          test -n "$KS"
-          echo "$KS" | base64 -d > "$RUNNER_TEMP/debug.keystore"
-      - name: Assemble fork.12 candidate APK
-        working-directory: android
-        env:
-          KAV_DEBUG_KEYSTORE: ${{ runner.temp }}/debug.keystore
-        run: ./gradlew :app:assembleDebug -PkavDevId=dev -PkavVersionName=5.2.5-fork.12 --console=plain
-      - uses: actions/upload-artifact@v4
-        with:
-          name: kav-fork12-candidate-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
