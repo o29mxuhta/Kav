@@ -1,0 +1,37 @@
+name: Build fork 9
+on:
+  push:
+    branches: ['fork9-build']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Fixed signing key
+        env:
+          KS: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          test -n "$KS"
+          echo "$KS" | base64 -d > "$RUNNER_TEMP/debug.keystore"
+      - name: Assemble debug APK
+        working-directory: android
+        env:
+          KAV_DEBUG_KEYSTORE: ${{ runner.temp }}/debug.keystore
+        run: ./gradlew :app:assembleDebug -PkavDevId=dev -PkavVersionName=5.2.5-fork.9 --console=plain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kav-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+      - name: Publish pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk app-debug.apk
+          gh release create v5.2.5-fork.9 app-debug.apk --prerelease --target "$(git rev-parse HEAD)" --title "Kav-Dev 5.2.5-fork.9" --notes "Fork 5.2.5-fork.8 plus upstream PR 168 (ImNoammm/Kav#168, by yair-654): while a followed trip is on a ride step, the Lines tab pins a 'Your ride' / 'הנסיעה שלך' row at the very top, and tapping it opens that line's page at the stop you're nearest to. Only ui/Lines.kt changed. Not tried on a phone yet. Installs over the previous fork build (same package and key)."
