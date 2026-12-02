@@ -14,96 +14,21 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
-      - name: Make fix/issue-167-and-pip off Noam's main
+      - name: Add the bus-gone fix to fix/issue-167-and-pip
         run: |
           git config user.name o29mxuhta
           git config user.email hassonipulus@protonmail.ch
-          git fetch --quiet https://github.com/ImNoammm/Kav.git main
-          git log --oneline -1 FETCH_HEAD
+          git fetch --quiet origin fix/issue-167-and-pip
           git checkout -b fix/issue-167-and-pip FETCH_HEAD
-          base64 -d <<'PATCH' | git am
-          RnJvbSBhMGNlMDk3MzA0NjA3Y2IzNjczMWMwZTAzMjg5ZGY2NTZmMmVkMzhiIE1vbiBTZXAgMTcg
-          MDA6MDA6MDAgMjAwMQpGcm9tOiBvMjlteHVodGEgPGhhc3NvbmlwdWx1c0Bwcm90b25tYWlsLmNo
-          PgpEYXRlOiBXZWQsIDIgRGVjIDIwMjYgMDk6MDI6MTggKzAyMDAKU3ViamVjdDogW1BBVENIXSBT
-          dG9wIHBob3RvOiBhbHdheXMgb2ZmZXIgU3RyZWV0IFZpZXc7IGRvbid0IGFzayBmb3IgYSBuZXcK
-          IHJvdXRlIG1pZC1yaWRlOyBrZWVwIHRyYWNraW5nIGluIHBpY3R1cmUtaW4tcGljdHVyZSAocGFy
-          dCBvZiAjMTY3KQoKLS0tCiAuLi4vYXBwL3NyYy9tYWluL2phdmEvdWsvbm9hbW1tL2thdi9NYWlu
-          QWN0aXZpdHkua3QgICAgfCAgNyArKysrLS0tCiBhbmRyb2lkL2FwcC9zcmMvbWFpbi9qYXZhL3Vr
-          L25vYW1tbS9rYXYvdWkvQ29tbW9uLmt0ICAgfCAxMCArKysrKy0tLS0tCiBhbmRyb2lkL2FwcC9z
-          cmMvbWFpbi9qYXZhL3VrL25vYW1tbS9rYXYvdWkvUmVwbGFuLmt0ICAgfCAgNSArKystLQogMyBm
-          aWxlcyBjaGFuZ2VkLCAxMiBpbnNlcnRpb25zKCspLCAxMCBkZWxldGlvbnMoLSkKCmRpZmYgLS1n
-          aXQgYS9hbmRyb2lkL2FwcC9zcmMvbWFpbi9qYXZhL3VrL25vYW1tbS9rYXYvTWFpbkFjdGl2aXR5
-          Lmt0IGIvYW5kcm9pZC9hcHAvc3JjL21haW4vamF2YS91ay9ub2FtbW0va2F2L01haW5BY3Rpdml0
-          eS5rdAppbmRleCBkNzM1ZjQ4Li5jYTQwZWMyIDEwMDY0NAotLS0gYS9hbmRyb2lkL2FwcC9zcmMv
-          bWFpbi9qYXZhL3VrL25vYW1tbS9rYXYvTWFpbkFjdGl2aXR5Lmt0CisrKyBiL2FuZHJvaWQvYXBw
-          L3NyYy9tYWluL2phdmEvdWsvbm9hbW1tL2thdi9NYWluQWN0aXZpdHkua3QKQEAgLTExNzMsOSAr
-          MTE3MywxMCBAQCBwcml2YXRlIGZ1biBTaGVsbChtb2RlbDogS2F2TW9kZWwpIHsKICAgICB2YWwg
-          am91cm5leUFjdGl2ZSA9IG1vZGVsLmFjdGl2ZUpvdXJuZXkgIT0gbnVsbAogICAgIExhdW5jaGVk
-          RWZmZWN0KGpvdXJuZXlBY3RpdmUsIGxpZmVjeWNsZSkgewogICAgICAgICBpZiAoIWpvdXJuZXlB
-          Y3RpdmUpIHJldHVybkBMYXVuY2hlZEVmZmVjdAotICAgICAgICAvLyBPbmx5IHdoaWxlIEthdiBp
-          cyBpbiBmcm9udDogdGhlIHNtYWxsIHdpbmRvdyBsaXZlcyBvbiB0aGUgdHJpcCBzZXJ2aWNlJ3Mg
-          Zml4ZXMgKFRyaXBCcmlkZ2UuZml4KSwgd2hpY2ggaXQKLSAgICAgICAgLy8gYXNrcyBmb3Igb25s
-          eSBhcyBvZnRlbiBhcyB0aGUgc3RlcCBuZWVkcy4KLSAgICAgICAgbGlmZWN5Y2xlLnJlcGVhdE9u
-          TGlmZWN5Y2xlKExpZmVjeWNsZS5TdGF0ZS5SRVNVTUVEKSB7CisgICAgICAgIC8vIFNUQVJURUQs
-          IG5vdCBSRVNVTUVEOiBpbiBwaWN0dXJlLWluLXBpY3R1cmUgdGhlIGFjdGl2aXR5IGlzIHBhdXNl
-          ZCBidXQgc3RpbGwgdmlzaWJsZSwgYW5kIHRoZSBzbWFsbCB3aW5kb3cKKyAgICAgICAgLy8gbmVl
-          ZHMgZnJlc2ggZml4ZXMgdG8gYWR2YW5jZTsgb25seSB3aGVuIEthdiBnb2VzIHRvIHRoZSBiYWNr
-          Z3JvdW5kIGRvZXMgaXQgbGl2ZSBvbiB0aGUgdHJpcCBzZXJ2aWNlJ3MgZml4ZXMKKyAgICAgICAg
-          Ly8gKFRyaXBCcmlkZ2UuZml4KSwgd2hpY2ggaXQgYXNrcyBmb3Igb25seSBhcyBvZnRlbiBhcyB0
-          aGUgc3RlcCBuZWVkcy4KKyAgICAgICAgbGlmZWN5Y2xlLnJlcGVhdE9uTGlmZWN5Y2xlKExpZmVj
-          eWNsZS5TdGF0ZS5TVEFSVEVEKSB7CiAgICAgICAgICAgICB2YWwgc3RvcCA9IHRyYWNrTG9jYXRp
-          b24oY3R4LCBvbkZpeCA9IHsgbW9kZWwudHJhY2soaXQubGF0aXR1ZGUsIGl0LmxvbmdpdHVkZSwg
-          aXQuc3BlZWQsIGl0LmZpeFRpbWUoKSwgaXQuZml4QWNjdXJhY3koKSkgfSwKICAgICAgICAgICAg
-          ICAgICBvblJvdWdoID0geyBtb2RlbC5nbGltcHNlKGl0LmxhdGl0dWRlLCBpdC5sb25naXR1ZGUs
-          IGl0LnNwZWVkLCBpdC5maXhUaW1lKCksIGl0LmZpeEFjY3VyYWN5KCkpIH0pCiAgICAgICAgICAg
-          ICB0cnkgeyBhd2FpdENhbmNlbGxhdGlvbigpIH0gZmluYWxseSB7IHN0b3AoKSB9CmRpZmYgLS1n
-          aXQgYS9hbmRyb2lkL2FwcC9zcmMvbWFpbi9qYXZhL3VrL25vYW1tbS9rYXYvdWkvQ29tbW9uLmt0
-          IGIvYW5kcm9pZC9hcHAvc3JjL21haW4vamF2YS91ay9ub2FtbW0va2F2L3VpL0NvbW1vbi5rdApp
-          bmRleCA0MGZiOGVhLi42NmI0ZmY4IDEwMDY0NAotLS0gYS9hbmRyb2lkL2FwcC9zcmMvbWFpbi9q
-          YXZhL3VrL25vYW1tbS9rYXYvdWkvQ29tbW9uLmt0CisrKyBiL2FuZHJvaWQvYXBwL3NyYy9tYWlu
-          L2phdmEvdWsvbm9hbW1tL2thdi91aS9Db21tb24ua3QKQEAgLTExODksMTQgKzExODksMTQgQEAg
-          cHJpdmF0ZSBmdW4gUGhvdG9UaWxlKAogICAgICAgICAgICAgICAgICAgICAuY2xpY2thYmxlKHJv
-          bGUgPSBSb2xlLkJ1dHRvbikgeyBsYXJnZSA9IGZhbHNlOyBvbkxhcmdlKCkgfSwKICAgICAgICAg
-          ICAgICAgICBjb250ZW50U2NhbGUgPSBhbmRyb2lkeC5jb21wb3NlLnVpLmxheW91dC5Db250ZW50
-          U2NhbGUuQ3JvcCwKICAgICAgICAgICAgICkKLSAgICAgICAgICAgIGlmIChmdWxsID09IG51bGwp
-          IEthdkJ1dHRvbigKLSAgICAgICAgICAgICAgICBUKCJUcnkgYWdhaW4iLCAi16DXodeVINep15XX
-          kSIpLCB7IGxhcmdlID0gZmFsc2U7IGZhaWxlZCA9IGZhbHNlOyBhdHRlbXB0Kys7IHdhaXRpbmcg
-          PSB0cnVlIH0sCi0gICAgICAgICAgICAgICAgTW9kaWZpZXIucGFkZGluZyh0b3AgPSBLLmdhcDMp
-          LCBzdHlsZSA9IEJ1dHRvblN0eWxlLlNlY29uZGFyeSwgd2lkZSA9IHRydWUsCi0gICAgICAgICAg
-          ICApCi0gICAgICAgICAgICBlbHNlIGlmIChsYXJnZUFjdGlvbiAhPSBudWxsKSBLYXZCdXR0b24o
-          CisgICAgICAgICAgICBpZiAobGFyZ2VBY3Rpb24gIT0gbnVsbCkgS2F2QnV0dG9uKAogICAgICAg
-          ICAgICAgICAgIGxhcmdlQWN0aW9uLCB7IGxhcmdlID0gZmFsc2U7IG9uTGFyZ2UoKSB9LAogICAg
-          ICAgICAgICAgICAgIE1vZGlmaWVyLnBhZGRpbmcodG9wID0gSy5nYXAzKSwgc3R5bGUgPSBCdXR0
-          b25TdHlsZS5TZWNvbmRhcnksIHdpZGUgPSB0cnVlLAogICAgICAgICAgICAgKQorICAgICAgICAg
-          ICAgaWYgKGZ1bGwgPT0gbnVsbCkgS2F2QnV0dG9uKAorICAgICAgICAgICAgICAgIFQoIlRyeSBh
-          Z2FpbiIsICLXoNeh15Ug16nXldeRIiksIHsgbGFyZ2UgPSBmYWxzZTsgZmFpbGVkID0gZmFsc2U7
-          IGF0dGVtcHQrKzsgd2FpdGluZyA9IHRydWUgfSwKKyAgICAgICAgICAgICAgICBNb2RpZmllci5w
-          YWRkaW5nKHRvcCA9IEsuZ2FwMyksIHN0eWxlID0gQnV0dG9uU3R5bGUuUGxhaW4sIHdpZGUgPSB0
-          cnVlLAorICAgICAgICAgICAgKQogICAgICAgICB9CiAgICAgfQogfQpkaWZmIC0tZ2l0IGEvYW5k
-          cm9pZC9hcHAvc3JjL21haW4vamF2YS91ay9ub2FtbW0va2F2L3VpL1JlcGxhbi5rdCBiL2FuZHJv
-          aWQvYXBwL3NyYy9tYWluL2phdmEvdWsvbm9hbW1tL2thdi91aS9SZXBsYW4ua3QKaW5kZXggMzNl
-          ODNlZS4uNmRlMTlkMyAxMDA2NDQKLS0tIGEvYW5kcm9pZC9hcHAvc3JjL21haW4vamF2YS91ay9u
-          b2FtbW0va2F2L3VpL1JlcGxhbi5rdAorKysgYi9hbmRyb2lkL2FwcC9zcmMvbWFpbi9qYXZhL3Vr
-          L25vYW1tbS9rYXYvdWkvUmVwbGFuLmt0CkBAIC0yODMsOCArMjgzLDkgQEAgaW50ZXJuYWwgZnVu
-          IHBsYW5GYWlsdXJlKAogICAgICAgICB9CiAgICAgfQogCi0gICAgLy8gRmFyIGZyb20gZXZlcnl0
-          aGluZyBzdGlsbCBhaGVhZCBpbiB0aGUgdHJpcCwgYW5kIGZyb20gdGhlIHN0ZXAgYmVmb3JlIGl0
-          LgotICAgIGlmIChsaXZlICE9IG51bGwgJiYgYXQgPiAwKSB7CisgICAgLy8gRmFyIGZyb20gZXZl
-          cnl0aGluZyBzdGlsbCBhaGVhZCBpbiB0aGUgdHJpcCwgYW5kIGZyb20gdGhlIHN0ZXAgYmVmb3Jl
-          IGl0LiBOb3Qgd2hpbGUgcmlkaW5nOiB0aGUgcmlkZXIgY2FuJ3QKKyAgICAvLyBsZWF2ZSB0aGUg
-          dmVoaWNsZSBiZXR3ZWVuIHN0b3BzLCBhbmQgb25lIHBvb3IgZml4IChhIHR1bm5lbCwgd2VhayBz
-          aWduYWwpIHNob3VsZG4ndCBhc2sgZm9yIGEgbmV3IHJvdXRlLgorICAgIGlmIChyaWRpbmcgPT0g
-          bnVsbCAmJiBsaXZlICE9IG51bGwgJiYgYXQgPiAwKSB7CiAgICAgICAgIHZhbCBhaGVhZCA9IHN0
-          ZXBzLmRyb3AoYXQgLSAxKS5mbGF0TWFwIHsgcyAtPgogICAgICAgICAgICAgd2hlbiAocykgewog
-          ICAgICAgICAgICAgICAgIGlzIFN0ZXAuV2FsayAtPiBsaXN0T2Yocy5sZWcuc2hhcGUpCi0tIAoy
-          LjM0LjEKCg==
-          PATCH
+          git log --oneline -1
+          echo "RnJvbSA1NzA2NzgzODZhNWRhMDUzZWJhODViOTZkZTMwZTg5NmYxMjA0ODY0IE1vbiBTZXAgMTcgMDA6MDA6MDAgMjAwMQpGcm9tOiBvMjlteHVodGEgPGhhc3NvbmlwdWx1c0Bwcm90b25tYWlsLmNoPgpEYXRlOiBXZWQsIDIgRGVjIDIwMjYgMTA6Mjk6MjUgKzAyMDAKU3ViamVjdDogW1BBVENIXSBNaXNzZWQgYnVzOiBjYWxsIGl0IGdvbmUgZnJvbSBhIGZyZXNoIHJlcG9ydCBkb3duIHRoZSByb2FkCiBldmVuIHdoZW4gdGhlIHN0b3AncyBsaXN0aW5nIGxpbmdlcnMgKHBhcnQgb2YgIzE2NykKCi0tLQogYW5kcm9pZC9hcHAvc3JjL21haW4vamF2YS91ay9ub2FtbW0va2F2L3VpL1JlcGxhbi5rdCB8IDEwICsrKysrKystLS0KIDEgZmlsZSBjaGFuZ2VkLCA3IGluc2VydGlvbnMoKyksIDMgZGVsZXRpb25zKC0pCgpkaWZmIC0tZ2l0IGEvYW5kcm9pZC9hcHAvc3JjL21haW4vamF2YS91ay9ub2FtbW0va2F2L3VpL1JlcGxhbi5rdCBiL2FuZHJvaWQvYXBwL3NyYy9tYWluL2phdmEvdWsvbm9hbW1tL2thdi91aS9SZXBsYW4ua3QKaW5kZXggNmRlMTlkMy4uMTM5YWVlZCAxMDA2NDQKLS0tIGEvYW5kcm9pZC9hcHAvc3JjL21haW4vamF2YS91ay9ub2FtbW0va2F2L3VpL1JlcGxhbi5rdAorKysgYi9hbmRyb2lkL2FwcC9zcmMvbWFpbi9qYXZhL3VrL25vYW1tbS9rYXYvdWkvUmVwbGFuLmt0CkBAIC0yMTIsMTIgKzIxMiwxNiBAQCBwcml2YXRlIGZ1biBsZWdzS2VwdChzdGVwOiBTdGVwLCB0cmlwOiBUcmFuc2l0Lkl0aW5lcmFyeSk6IEludCB7CiB9CiAKIC8vIFRoZSBwbGFuJ3MgYnVzIGhhcyBnb25lIHBhc3QgdGhlIHJpZGVyJ3Mgc3RvcCB3aXRob3V0IHRoZW06IGl0IHdhcyByZXBvcnRlZCwgbGF0ZWx5IGFuZCBvbiBpdHMgcm9hZCwgd2VsbCBwYXN0IHRoZQotLy8gc3RvcCwgd2hpY2ggbm8gbG9uZ2VyIGxpc3RzIGl0LCBhbmQgdGhlIHJpZGVyJ3Mgb3duIGZpeCwgdGFrZW4gbm8gZWFybGllciB0aGFuIHRoYXQgcmVwb3J0LCBoYXMgdGhlbSB3ZWxsIGJlaGluZCBpdC4KLS8vIEEgYnVzIGRvZXNuJ3QgZ28gYmFjaywgc28gYXQgdGhhdCBmaXggaXQgd2FzIGFoZWFkIG9mIHRoZW06IHRoZXkgYXJlbid0IG9uIGl0LgorLy8gc3RvcCwgYW5kIHRoZSByaWRlcidzIG93biBmaXgsIHRha2VuIG5vIGVhcmxpZXIgdGhhbiB0aGF0IHJlcG9ydCwgaGFzIHRoZW0gd2VsbCBiZWhpbmQgaXQuIEEgYnVzIGRvZXNuJ3QgZ28gYmFjaywKKy8vIHNvIGF0IHRoYXQgZml4IGl0IHdhcyBhaGVhZCBvZiB0aGVtOiB0aGV5IGFyZW4ndCBvbiBpdC4gVGhlIHN0b3AncyBvd24gbGlzdGluZyBvZiB0aGUgYnVzIHZldG9lcyB0aGlzLCBidXQgb25seQorLy8gd2hpbGUgaXQncyBhdCBsZWFzdCBhcyBmcmVzaCBhcyB0aGF0IHJlcG9ydDogYW4gb2xkZXIgb25lIGlzIHRoZSBmZWVkJ3MgbWVtb3J5IG9mIHRoZSBidXMgYmVpbmcgdGhlcmUsIHdoaWNoIGNhbgorLy8gbGluZ2VyIGxvbmcgYWZ0ZXIgaXQgbGVmdC4KIGludGVybmFsIGZ1biBidXNHb25lKHJpZGU6IFRyYW5zaXQuTGVnLCByOiBUcmFuc2l0LlJlc29sdmVkLCByaWRlcjogRml4LCBub3c6IExvbmcpOiBCb29sZWFuIHsKICAgICB2YWwgc2hhcGUgPSByaWRlLnNoYXBlCi0gICAgaWYgKHNoYXBlLnNpemUgPCAyIHx8IHIubGl2ZVtUcmFuc2l0LkFycml2YWxLZXkocmlkZS5mcm9tU3RvcCwgcmlkZS50cmlwSWQpXSAhPSBudWxsKSByZXR1cm4gZmFsc2UKKyAgICBpZiAoc2hhcGUuc2l6ZSA8IDIpIHJldHVybiBmYWxzZQogICAgIHZhbCBidXMgPSBidXNPbihyaWRlLCByLCByaWRlLnRyaXBJZCk/LnRha2VJZiB7IG5vdyAtIGl0LnNhbXBsZVV0YyA8PSBCVVNfRlJFU0hfUyAmJiByaWRlci5hdCA+PSBpdC5zYW1wbGVVdGMgfSA/OiByZXR1cm4gZmFsc2UKKyAgICB2YWwgYXRTdG9wID0gci5saXZlW1RyYW5zaXQuQXJyaXZhbEtleShyaWRlLmZyb21TdG9wLCByaWRlLnRyaXBJZCldCisgICAgaWYgKGF0U3RvcCAhPSBudWxsICYmIGF0U3RvcC5zYW1wbGVVdGMgPj0gYnVzLnNhbXBsZVV0YykgcmV0dXJuIGZhbHNlCiAgICAgaWYgKGRpc3RhbmNlVG9QYXRoKGJ1cy5sYXQsIGJ1cy5sb24sIHNoYXBlKSA+IE9OX1JPQURfTSkgcmV0dXJuIGZhbHNlCiAgICAgdmFsIGFoZWFkID0gYWxvbmdQYXRoKGJ1cy5sYXQsIGJ1cy5sb24sIHNoYXBlKQogICAgIHJldHVybiBhaGVhZCA+PSBQQVNUX1NUT1BfTSAmJiBhbG9uZ1BhdGgocmlkZXIubGF0LCByaWRlci5sb24sIHNoYXBlKSArIEJFSElORF9NICsgMyAqIHJpZGVyLnNsYWNrIDwgYWhlYWQKLS0gCjIuMzQuMQoK" | base64 -d | git am
           git log --oneline -2
           git diff --stat HEAD~1
-      - name: Compile check (Noam's main + the three fixes)
+      - name: Compile check (PR branch + the bus-gone fix)
         working-directory: android
         run: ./gradlew :app:assembleDebug --console=plain
       - name: Push branch
-        run: git push -u origin fix/issue-167-and-pip
+        run: git push origin fix/issue-167-and-pip
   fork-apk:
     needs: pr-branch
     runs-on: ubuntu-latest
@@ -121,7 +46,7 @@ jobs:
           git config user.name o29mxuhta
           git config user.email hassonipulus@protonmail.ch
           git fetch --quiet origin tag v5.2.5-fork.10
-          git checkout -b fork11-candidate v5.2.5-fork.10
+          git checkout -b fork12-candidate v5.2.5-fork.10
           git merge --no-edit origin/fix/issue-167-and-pip
           git diff v5.2.5-fork.10 --stat
       - name: Fixed signing key
@@ -130,12 +55,12 @@ jobs:
         run: |
           test -n "$KS"
           echo "$KS" | base64 -d > "$RUNNER_TEMP/debug.keystore"
-      - name: Assemble fork.11 candidate APK
+      - name: Assemble fork.12 candidate APK
         working-directory: android
         env:
           KAV_DEBUG_KEYSTORE: ${{ runner.temp }}/debug.keystore
-        run: ./gradlew :app:assembleDebug -PkavDevId=dev -PkavVersionName=5.2.5-fork.11 --console=plain
+        run: ./gradlew :app:assembleDebug -PkavDevId=dev -PkavVersionName=5.2.5-fork.12 --console=plain
       - uses: actions/upload-artifact@v4
         with:
-          name: kav-fork11-candidate-apk
+          name: kav-fork12-candidate-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
