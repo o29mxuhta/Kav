@@ -139,11 +139,10 @@ private fun paidLine(t: Ticket): String? {
     return if (day == null) T("Paid at $time", "שולם ב-$time") else T("Paid $day at $time", "שולם ב-$day בשעה $time")
 }
 
-// The fare's reach, for a bus or light rail ticket: what Rav-Pass's Approve screen named, or, unseen, the reach Kav's
-// estimate of its time counts on.
+// The fare's reach, for a bus or light rail ticket, when Rav-Pass's Approve screen named it; nothing when unseen.
 private fun bandLine(t: Ticket): String? = when {
     t.kind != TicketScreens.Kind.BUS && t.kind != TicketScreens.Kind.LIGHT_RAIL -> null
-    t.band == null -> T("If up to ${Ticket.NEAR_KM} km", "אם עד ${Ticket.NEAR_KM} ק״מ")
+    t.band == null -> null
     else -> T("Up to ${t.band} km", "עד ${t.band} ק״מ")
 }
 
