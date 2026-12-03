@@ -1451,6 +1451,23 @@ internal fun NavigateMap(
         cut(greys.getOrNull(i)?.road.orEmpty(), 80.0).ifEmpty { cut(approachStopPoints + stop, 150.0) }
     }
     val approachInk = androidx.compose.ui.graphics.lerp(MapInk.routeIdle, MapInk.text, 0.45f).copy(alpha = 0.85f)
+    // The stops it passes before the rider's, ringed on the line, and a label by the bus: how many stops away and in how
+    // many minutes. Only on the road the line itself has (a straight tie off its route has no stops between).
+    val approachBus = remember(step, chosenRide, arrivals, now / 5) {
+        val ride = chosenRide?.takeIf { step is Step.Wait } ?: return@remember null
+        val i = rideLegs.indexOfFirst { it.lineId == ride.lineId && it.fromStop == ride.fromStop && it.toStop == ride.toStop }
+        arrivals.getOrNull(i)?.takeIf { it.hasLocation && it.vehicleStatus == 0 }
+    }
+    val approachBetween = remember(approach, lineStopPoints, approachStopPoints) {
+        if (approach.size < 2) emptyList() else (lineStopPoints + approachStopPoints).distinct()
+            .filter { (lat, lon) -> distanceToPath(lat, lon, approach) < 25.0 }
+            .filter { (lat, lon) -> metres(lat, lon, approach.first().first, approach.first().second) > 25.0 && metres(lat, lon, approach.last().first, approach.last().second) > 25.0 }
+    }
+    val approachText = if (approach.size < 2 || approachBus == null) null else {
+        val n = approachBetween.size + 1
+        val at = approachBus.rtUtc.takeIf { it > 0 } ?: approachBus.staticUtc
+        if (at <= 0L) T("$n stops", "$n תחנות") else T("$n stops · ~${minsLeft(at - now)} min", "$n תחנות · ~${minsLeft(at - now)} דק׳")
+    }
 
     // The ride's stops already passed, grey as its card's stop list has them (StopRail).
     // Unknown progress is -1: none passed then.
@@ -1465,24 +1482,28 @@ internal fun NavigateMap(
     val exit = rememberVectorPainter(Icons.AutoMirrored.Rounded.Logout)
     val density = LocalDensity.current
     val dir = LocalLayoutDirection.current
-    val geometry = remember(lineRoutes, lineStopPoints, legs, behind, approach, approachInk, stopPoints, passedPoints, tints, marks, MapInk.bg, MapInk.text, MapInk.icons, K.accent, dir) {
+    val geometry = remember(lineRoutes, lineStopPoints, legs, behind, approach, approachInk, approachBetween, approachText, stopPoints, passedPoints, tints, marks, MapInk.bg, MapInk.text, MapInk.icons, K.accent, dir) {
         val station = tripMarks(marks, legs.last().shape.lastOrNull(), entrance, exit, density, dir)
         MapGeometry(
             // Another line picked on the card: its road and stops fade in as the last one's fade out.
             lines = lineRoutes.map { MapLine(it, MapInk.routeIdle, 3f, casing = 6f, fades = true) } +
-                listOf(MapLine(approach, approachInk, 3f, dashed = true)) +
+                listOf(MapLine(approach, if (approachBetween.isEmpty()) approachInk else MapInk.text, 3f, dashed = true)) +
                 walkLegs.map { MapLine(it.shape, MapInk.muted, 2f, dashed = true, fades = true) } +
                 rideLegsShapes.mapIndexed { i, l -> MapLine(l.shape, tints[i], 4f, casing = 8f, fades = true) } +
                 listOf(MapLine(behind, MapInk.routeIdle, 4f, casing = 8f)),
-            dots = greyStopDots(lineStopPoints) + stopPoints.flatMap { (ride, at) ->
+            dots = greyStopDots(lineStopPoints) + approachBetween.flatMap { (lat, lon) ->
+                listOf(MapDot(lat, lon, MapInk.bg, 5.5f), MapDot(lat, lon, Color.Transparent, 3.5f, MapInk.text, 1.8f))
+            } + stopPoints.flatMap { (ride, at) ->
                 val (lat, lon) = at
                 listOf(MapDot(lat, lon, MapInk.bg, 6f), MapDot(lat, lon, Color.Transparent, 3.5f, if (at in passedPoints) MapInk.routeIdle else tints[ride], 2f))
             } + boardingMarkers(rideLegsShapes, tints, r, r.stops) + listOfNotNull(
                 legs.first().shape.firstOrNull()?.let { (lat, lon) -> MapDot(lat, lon, MapInk.bg, 7f) },
                 legs.first().shape.firstOrNull()?.let { (lat, lon) -> MapDot(lat, lon, Color.Transparent, 5f, MapInk.text, 2f) },
             ),
-            markers = station.markers + approachChevrons(approach, approachMark(approachInk, density).first),
-            images = station.images + if (approach.size >= 2) mapOf(approachMark(approachInk, density)) else emptyMap(),
+            markers = station.markers + approachChevrons(approach, approachMark(approachInk, density).first) +
+                listOfNotNull(approachText?.let { MapMarker(approach.first().first, approach.first().second, approachLabel(it, density).first, bottom = true) }),
+            images = station.images + (if (approach.size >= 2) mapOf(approachMark(approachInk, density)) else emptyMap()) +
+                listOfNotNull(approachText?.let { approachLabel(it, density) }),
         )
     }
 
