@@ -282,6 +282,7 @@ class MainActivity : ComponentActivity() {
         Prefs.crowdSource(this).let { c -> uk.noammm.kav.data.GoogleCrowd.enabled = c == Prefs.CROWD_GOOGLE; uk.noammm.kav.data.KavCrowd.enabled = c == Prefs.CROWD_KAV }
         uk.noammm.kav.ui.StopPhotos.enabled = Prefs.stopPhotos(this)
         Shown.updatePrompts = Prefs.updatePrompts(this)
+        Shown.usualLate = Prefs.usualLate(this)
         // An extension taking over paying, or letting it go: the pay buttons follow (PayMode).
         val app = applicationContext
         uk.noammm.kav.ext.Actions.changed = { android.os.Handler(android.os.Looper.getMainLooper()).post { uk.noammm.kav.ui.PayMode.refresh(app) } }
@@ -363,6 +364,8 @@ class MainActivity : ComponentActivity() {
         // A permission "Pay with Rav-Pass" needs may have been taken away, or given, while Kav was away.
         uk.noammm.kav.ui.PayMode.refresh(this)
         PayEntry.resumed(this)
+        // Kav is in front again after every location prompt, so it sees each refusal here.
+        uk.noammm.kav.ui.LocationTap.note(this)
     }
 
     override fun onPause() {
@@ -668,6 +671,7 @@ class KavModel(net: Net? = null, ctx: Context? = null) : ViewModel() {
         Prefs.crowdSource(ctx).let { c -> uk.noammm.kav.data.GoogleCrowd.enabled = c == Prefs.CROWD_GOOGLE; uk.noammm.kav.data.KavCrowd.enabled = c == Prefs.CROWD_KAV }
         uk.noammm.kav.ui.StopPhotos.enabled = Prefs.stopPhotos(ctx)
         Shown.updatePrompts = Prefs.updatePrompts(ctx)
+        Shown.usualLate = Prefs.usualLate(ctx)
         uk.noammm.kav.ui.PayMode.refresh(ctx)
         Checks.ensure(ctx)
         Shown.twelveHour = Prefs.twelveHour(ctx)
@@ -760,7 +764,8 @@ class KavModel(net: Net? = null, ctx: Context? = null) : ViewModel() {
     var update by mutableStateOf<Updates.Release?>(null)
     var updateDismissed by mutableStateOf(false)
     var updateProgress by mutableStateOf<Float?>(null)
-    var updateError by mutableStateOf<String?>(null)
+    // Made into words when shown (Updates.Said), so they follow the language Kav shows then.
+    var updateError by mutableStateOf<(() -> String)?>(null)
     var updateChecked by mutableStateOf(false)
     var updateFailed by mutableStateOf(false)
 
@@ -810,12 +815,12 @@ class KavModel(net: Net? = null, ctx: Context? = null) : ViewModel() {
         updateProgress = 0f
         try {
             // Checked as the background check's download is (AutoUpdate.accept); one turned away isn't fetched again.
-            val notKav = T("This update isn't signed as the Kav on this phone is", "העדכון הזה לא חתום כמו ה-Kav שבטלפון")
+            fun notKav() = Updates.Said("This update isn't signed as the Kav on this phone is", "העדכון הזה לא חתום כמו ה-Kav שבטלפון")
             val file = withContext(Dispatchers.IO) {
-                if (AutoUpdate.refused(ctx, release)) throw RuntimeException(notKav)
+                if (AutoUpdate.refused(ctx, release)) throw notKav()
                 Updates.download(ctx, release) { done, total ->
                     updateProgress = if (total > 0) done.toFloat() / total else 0f
-                }.also { if (!AutoUpdate.accept(ctx, release, it)) throw RuntimeException(notKav) }
+                }.also { if (!AutoUpdate.accept(ctx, release, it)) throw notKav() }
             }
             updateProgress = 1f
             Updates.install(ctx, file)
@@ -823,7 +828,7 @@ class KavModel(net: Net? = null, ctx: Context? = null) : ViewModel() {
             throw e
         } catch (e: Exception) {
             android.util.Log.e("KavUpdate", "update failed", e)
-            updateError = e.message ?: e.javaClass.simpleName
+            updateError = { e.message ?: e.javaClass.simpleName }
         } finally {
             updateProgress = null
         }
@@ -836,7 +841,7 @@ suspend fun loadNet(ctx: Context): Net = withContext(Dispatchers.Default) {
     netLoadMutex.withLock {
         Loaded.net ?: run {
             // The seven days from today as last downloaded. Kav doesn't come with a week: there's none before the first
-            // download, at setup or at a start without one (TimetableStep).
+            // download (Timetable.fetch).
             val n = uk.noammm.kav.data.Timetable.load(ctx) ?: throw java.io.IOException("No timetable on the phone yet")
             Loaded.store(n)
             n
@@ -852,6 +857,17 @@ private fun Root() {
     val model: KavModel = viewModel { KavModel(Loaded.net, app) }
     // Kav's own handling of its actions, for an extension's Kav.kavAction (ui/ExtActions.kt).
     remember(model) { uk.noammm.kav.ui.kavActions(model) }
+    // Without a week on the phone (a fresh install, setup included, or a copy that didn't read) it's fetched in the
+    // background and Kav opens as always: what needs the week shows it arriving (WeekArriving) and fills in when it's
+    // in. With one, it's read meanwhile.
+    val week = uk.noammm.kav.data.Timetable.state
+    // Kav back in front: a week still on its way is tried for now rather than after a failed try's pause.
+    val front = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(front) { front.repeatOnLifecycle(Lifecycle.State.STARTED) { uk.noammm.kav.data.Timetable.tryNow() } }
+    LaunchedEffect(week) {
+        if (week == uk.noammm.kav.data.Timetable.State.Missing) uk.noammm.kav.data.Timetable.fetch(app)
+        if (week == uk.noammm.kav.data.Timetable.State.Ready) runCatching { loadNet(app) }.onSuccess { if (model.net == null) model.net = it }
+    }
     if (!onboarded) {
         // Its paying step sets paying up with the same popup as Settings.
         Box(Modifier.fillMaxSize()) {
@@ -860,15 +876,6 @@ private fun Root() {
             // Its switch turned off asks here, as in Settings, and is never left waiting for Home.
             uk.noammm.kav.ui.PayOffAskHost()
         }
-        return
-    }
-    // A rider without a week yet (one who set Kav up when it came with one): it's downloaded before anything else, once.
-    // With one on the phone Kav opens at once, as it always did, and reads the week meanwhile; what needs it waits there.
-    LaunchedEffect(uk.noammm.kav.data.Timetable.state) {
-        if (uk.noammm.kav.data.Timetable.state == uk.noammm.kav.data.Timetable.State.Ready) runCatching { loadNet(app) }
-    }
-    if (uk.noammm.kav.data.Timetable.state != uk.noammm.kav.data.Timetable.State.Ready) {
-        TimetableStep()
         return
     }
     // A new version is asked of GitHub at each opening. Vela's recipe (fixes for Google that need no update) comes from
@@ -963,7 +970,7 @@ private fun Shell(model: KavModel) {
     // Keeps the town search sees current. The timetable is only loaded for it when the last town
     // found is unknown or a few kilometres away.
     val roughly = model.here?.let { (it.first * 100).toInt() to (it.second * 100).toInt() }
-    LaunchedEffect(model.seen, roughly) {
+    LaunchedEffect(model.seen, roughly, uk.noammm.kav.data.Timetable.state == uk.noammm.kav.data.Timetable.State.Ready) {
         val at = model.here ?: return@LaunchedEffect
         if (model.seen != Seen.CITY) return@LaunchedEffect
         val app = ctx.applicationContext
@@ -990,16 +997,19 @@ private fun Shell(model: KavModel) {
     }
 
     LaunchedEffect(model) {
-        snapshotFlow { model.tab to model.netLoadAttempt }.collect { (tab, _) ->
+        // A week still arriving is shown arriving there (WithTimetable), and read once it's in.
+        val ready = { uk.noammm.kav.data.Timetable.state == uk.noammm.kav.data.Timetable.State.Ready }
+        snapshotFlow { Triple(model.tab, model.netLoadAttempt, ready()) }.collect { (tab, _, have) ->
             if (tab != Tab.Stations && tab != Tab.Lines) return@collect
-            if (model.net != null || model.netLoading || model.netError != null) return@collect
+            if (!have || model.net != null || model.netLoading || model.netError != null) return@collect
             model.netLoading = true
             try {
                 model.net = loadNet(ctx).also { net -> launch { uk.noammm.kav.ui.warmLines(ctx, net, model.here) } }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                model.netError = e.message ?: e.javaClass.simpleName
+                // A copy that didn't read is fetched again (Timetable.load), and shown arriving meanwhile.
+                if (ready()) model.netError = e.message ?: e.javaClass.simpleName
             } finally {
                 model.netLoading = false
             }
@@ -1173,9 +1183,10 @@ private fun Shell(model: KavModel) {
     val journeyActive = model.activeJourney != null
     LaunchedEffect(journeyActive, lifecycle) {
         if (!journeyActive) return@LaunchedEffect
-        // Only while Kav is in front: the small window lives on the trip service's fixes (TripBridge.fix), which it
-        // asks for only as often as the step needs.
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+        // STARTED, not RESUMED: in picture-in-picture the activity is paused but still visible, and the small window
+        // needs fresh fixes to advance; only when Kav goes to the background does it live on the trip service's fixes
+        // (TripBridge.fix), which it asks for only as often as the step needs.
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             val stop = trackLocation(ctx, onFix = { model.track(it.latitude, it.longitude, it.speed, it.fixTime(), it.fixAccuracy()) },
                 onRough = { model.glimpse(it.latitude, it.longitude, it.speed, it.fixTime(), it.fixAccuracy()) })
             try { awaitCancellation() } finally { stop() }
@@ -1320,9 +1331,9 @@ private fun Shell(model: KavModel) {
         },
         bottomBar = {
             // Settings covers the bar in the overlay above this scaffold; its opening doesn't resize the tabs.
-            val covered = model.report != null || uk.noammm.kav.ui.Sheets.open > 0
+            val covered = model.report != null
             val shown = !model.navigating && !covered
-            Box(Modifier.graphicsLayer { alpha = if (model.settingsOpen) 0f else 1f }) {
+            Box(Modifier.graphicsLayer { alpha = if (model.settingsOpen || uk.noammm.kav.ui.Sheets.open > 0) 0f else 1f }) {
                 if (!shown) Spacer(Modifier.fillMaxWidth().windowInsetsBottomHeight(WindowInsets.safeDrawing))
                 androidx.compose.animation.AnimatedVisibility(
                     shown,
@@ -1988,6 +1999,9 @@ object Prefs {
     fun lineAlerts(ctx: Context): List<LineAlert> = LineAlert.list(store(ctx).getString("lineAlerts", null))
     fun setLineAlerts(ctx: Context, alerts: List<LineAlert>) =
         store(ctx).edit().putString("lineAlerts", LineAlert.json(alerts)).apply()
+    // Whether Kav has asked once to set the alerts' alarms to the minute (Android 12 and up).
+    fun exactAsked(ctx: Context): Boolean = store(ctx).getBoolean("exactAsked", false)
+    fun setExactAsked(ctx: Context) = store(ctx).edit().putBoolean("exactAsked", true).apply()
 
     // An alert swiped away stays quiet until its window ends.
     fun alertQuietUntil(ctx: Context, id: Long): Long =
@@ -2104,6 +2118,8 @@ object Prefs {
     // Both off in the F-Droid build (BuildConfig.UPDATER), which F-Droid updates.
     fun updatePrompts(ctx: Context): Boolean = BuildConfig.UPDATER && store(ctx).getBoolean("updatePrompts", true)
     fun setUpdatePrompts(ctx: Context, on: Boolean) = store(ctx).edit().putBoolean("updatePrompts", on).apply()
+    fun usualLate(ctx: Context): Boolean = store(ctx).getBoolean("usualLate", true)
+    fun setUsualLate(ctx: Context, on: Boolean) = store(ctx).edit().putBoolean("usualLate", on).apply()
     // Kav downloading new versions by itself, to install when the rider says so (Checks, AutoUpdate): on unless turned
     // off, for riders from before it too.
     fun autoUpdate(ctx: Context): Boolean = BuildConfig.UPDATER && store(ctx).getBoolean("autoUpdate", true)
@@ -2223,6 +2239,10 @@ object Prefs {
     // the page and its dot from the first frame when it had one.
     fun nearPage(ctx: Context): Int = store(ctx).getInt("nearPage", 0)
     fun setNearPage(ctx: Context, height: Int) = store(ctx).edit().putInt("nearPage", height).apply()
+    // Whether the rider refused Android's location prompt since Kav last had the location (ui/LocationTap.kt); null
+    // before Kav first noted it.
+    fun locationRefused(ctx: Context): Boolean? = store(ctx).let { if (it.contains("locationRefused")) it.getBoolean("locationRefused", false) else null }
+    fun setLocationRefused(ctx: Context, on: Boolean) = store(ctx).edit().putBoolean("locationRefused", on).apply()
 
     fun everyPlanner(ctx: Context): Boolean = store(ctx).getBoolean("everyPlanner", false)
     fun setEveryPlanner(ctx: Context, on: Boolean) = store(ctx).edit().putBoolean("everyPlanner", on).apply()

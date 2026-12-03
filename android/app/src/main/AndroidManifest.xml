@@ -39,6 +39,8 @@
 
     <!-- Line alerts you set wake Kav at their times; a restart drops the phone's alarms,
          so Kav sets them again once it's back up. -->
+    <!-- Line alerts refresh about every minute; an exact alarm is not held back by the system the way an inexact one is. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Display over other apps, only if the rider turns it on (PayOverlay.kt): one button over Rav-Pass, after a Pay tap,
@@ -57,6 +59,8 @@
         <package android:name="co.hopon.client" />
         <!-- egg, Egged's app on the same HopOn platform, the other payment app the rider can choose (PayApp). -->
         <package android:name="com.egged.egg" />
+        <!-- Zuzu, the IDF's app for soldiers, which an extension can open (a soldiers' extension pays with it). -->
+        <package android:name="il.idf.zuzu" />
         <!-- The apps that open Rav-Pass's store link, to offer the Play Store or Aurora Store for getting it (RavPass.store). -->
         <intent>
             <action android:name="android.intent.action.VIEW" />
