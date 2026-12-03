@@ -1418,8 +1418,8 @@ internal fun NavigateMap(
     }
     // Waiting for a bus that reports where it is: its way from there to the rider's stop, drawn dashed with chevrons.
     // The way is the line's own road when the app has it (rememberGreyRoad), else the line's stops before the boarding
-    // one joined in order (rememberApproachStops). Only on the waiting step, and not while the position is stale, the
-    // bus is off its route or not yet out, or it is already at or past the stop. It follows whichever ride the step is
+    // one joined in order (rememberApproachStops). Only on the waiting step, and not while the position is stale or the
+    // bus is not yet out, or it is already at or past the stop; off its route, a straight dashed tie instead. It follows
     // for, so it moves on with a line or a leg picked on the card.
     val approachStopPoints = rememberApproachStops(chosenRide?.takeIf { step is Step.Wait }, r)
     val approach = remember(step, chosenRide, arrivals, greys, approachStopPoints, now / 5) {
@@ -1427,9 +1427,11 @@ internal fun NavigateMap(
         if (step !is Step.Wait) return@remember none
         val ride = chosenRide ?: return@remember none
         val i = rideLegs.indexOfFirst { it.lineId == ride.lineId && it.fromStop == ride.fromStop && it.toStop == ride.toStop }
-        val bus = arrivals.getOrNull(i)?.takeIf { it.hasLocation && it.vehicleStatus != 2 && it.vehicleStatus != 3 } ?: return@remember none
+        val bus = arrivals.getOrNull(i)?.takeIf { it.hasLocation && it.vehicleStatus != 3 } ?: return@remember none
         if (freshnessOf(bus.sampleUtc, now) == Freshness.OFF) return@remember none
         val stop = r.stop(ride.fromStop)?.point ?: ride.shape.firstOrNull() ?: return@remember none
+        // Off its route, the line's road can't anchor the way: a straight dashed tie from the bus to the rider's stop.
+        if (bus.vehicleStatus == 2) return@remember listOf(bus.lat to bus.lon, stop)
         fun cut(path: List<Pair<Double, Double>>, reach: Double): List<Pair<Double, Double>> {
             if (path.size < 2) return none
             if (distanceToPath(bus.lat, bus.lon, path) > reach || distanceToPath(stop.first, stop.second, path) > 60.0) return none
