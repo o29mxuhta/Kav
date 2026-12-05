@@ -103,8 +103,6 @@ private class Run(
 private class Say(
     val title: String, val text: String, val chip: String, val glyph: Glyph, val tint: Int,
     val dueText: String = "", val due: Transit.Departure? = null,
-    // How far the bus is from its timetable at your stop ("N min late"), for the arrival line; empty when on time or unknown.
-    val delay: String = "",
 )
 
 private fun lengthOf(leg: Transit.Leg): Double =
@@ -296,7 +294,6 @@ internal fun tripNotice(journey: ActiveJourney, current: Int, fix: Fix?, now: Lo
                 "$soon · ${place(ride.toStop)}",
                 T("On ${lineName(ride)} · $stopsText · $timed", "ב${lineName(ride)} · $stopsText · $timed"),
                 soon, Glyph(legMode(ride, r)), colourOf(ride), soon, bus?.departure() ?: Transit.Departure(ride.tripId, ride.arr),
-                delay = delay,
             )
         }
         is Step.Taxi -> Say(
@@ -323,7 +320,7 @@ internal fun tripNotice(journey: ActiveJourney, current: Int, fix: Fix?, now: Lo
     val bare = if (!twelve) time(arrive)
         else java.text.SimpleDateFormat("h:mm", java.util.Locale.US).apply { timeZone = hm.timeZone }.format(Date(arrive * 1000))
     return TripNotice(
-        say.title, say.text, T("Arrive ${time(arrive)}", "הגעה ב-${time(arrive)}") + if (say.delay.isEmpty()) "" else " · ${say.delay}",
+        say.title, say.text, T("Arrive ${time(arrive)}", "הגעה ב-${time(arrive)}"),
         say.chip, parts, progress, say.glyph, say.tint, dueText = say.dueText, due = say.due, stops = stops,
         arriveShort = if (twelve) listOf(T("Arrive $bare", "הגעה ב-$bare")) else emptyList(), arriveTime = bare,
     )

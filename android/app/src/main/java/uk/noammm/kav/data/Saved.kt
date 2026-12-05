@@ -28,9 +28,6 @@ class LineAlert(
     val id: Long, val stop: String, val name: String, val lines: List<String>, val days: Int, val from: Int, val to: Int,
     // At a train station, which numbers no line, the trains it's for by where they end.
     val toward: List<End> = emptyList(),
-    // The stations the rider picked, which may be between here and where the trains end: toward holds where those trains
-    // end, which is what a live time is told by. Empty for alerts made without the choice.
-    val picked: List<End> = emptyList(),
     // True for a warning before the day's last ride of these lines, instead of the hours' rolling times.
     val lastRide: Boolean = false,
     // How many minutes before the last ride the warning goes up; the rider's choice, 20 until they change it.
@@ -52,7 +49,6 @@ class LineAlert(
     fun json(): JSONObject = JSONObject().put("id", id).put("stop", stop).put("name", name)
         .put("lines", JSONArray(lines)).put("days", days).put("from", from).put("to", to)
         .apply { if (toward.isNotEmpty()) put("toward", JSONArray(toward.map { it.json() })) }
-        .apply { if (picked.isNotEmpty()) put("picked", JSONArray(picked.map { it.json() })) }
         .apply { if (lastRide) put("last", true) }
         .apply { if (lastRide && warnMin != 20) put("warnMin", warnMin) }
         .apply { if (picked.isNotEmpty()) put("picked", JSONArray(picked.map { it.json() })) }
@@ -94,7 +90,7 @@ class LineAlert(
             if ((lines.isEmpty() && toward.isEmpty()) || o.optString("stop").isBlank()) return null
             return LineAlert(
                 o.optLong("id"), o.optString("stop"), o.optString("name"), lines, o.optInt("days", WEEKDAYS) and 0x7F,
-                o.optInt("from").coerceIn(0, 1439), o.optInt("to").coerceIn(0, 1439), toward = toward, picked = ends("picked"),
+                o.optInt("from").coerceIn(0, 1439), o.optInt("to").coerceIn(0, 1439), toward = toward,
                 lastRide = o.optBoolean("last"),
                 warnMin = o.optInt("warnMin", 20).coerceIn(5, 120), picked = ends("picked"),
             )

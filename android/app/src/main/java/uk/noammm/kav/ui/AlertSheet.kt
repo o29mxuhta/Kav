@@ -156,19 +156,6 @@ internal fun AlertSheet(model: KavModel, net: Net, stop: Int, onDismiss: () -> U
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) { uk.noammm.kav.LineAlerts.reschedule(ctx); uk.noammm.kav.LastBus.reschedule(ctx); allowExact() }
     }
-    // Android 12 and up let an app set an alarm to the minute only when asked; without it the alert is refreshed late.
-    val askExact = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        uk.noammm.kav.LineAlerts.reschedule(ctx)
-    }
-    fun allowExact() {
-        if (Build.VERSION.SDK_INT >= 31 && !uk.noammm.kav.LineAlerts.exactAllowed(ctx)) {
-            runCatching {
-                askExact.launch(
-                    android.content.Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, android.net.Uri.parse("package:" + ctx.packageName)),
-                )
-            }
-        }
-    }
     BottomSheet(onDismiss, scrolls = true) { close ->
         SheetHeader(T("Line alerts", "התראות קווים"), { close(onDismiss) }, subtitle = net.stopName(stop))
         // Everything under the heading is a part (stop.alerts), told which stop.
