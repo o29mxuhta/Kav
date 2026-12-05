@@ -47,8 +47,12 @@ class TripService : Service() {
     private var cachedAt = -1L
 
     private val handler = Handler(Looper.getMainLooper())
+    // Set once the trip is ended from the notification: nothing this service still has queued (a fix a second while
+    // walking, the tick, the alert watch) may post the notification again before it is stopped.
+    @Volatile private var ending = false
     private val tick = object : Runnable {
         override fun run() {
+            if (ending) return
             alertIfDue()
             advance()
             retune()
@@ -67,6 +71,7 @@ class TripService : Service() {
     private var lastAlert = ""
     private val watch = object : Runnable {
         override fun run() {
+            if (ending) return
             alertIfDue()
             handler.postDelayed(this, ALERT_MS)
         }
@@ -102,6 +107,14 @@ class TripService : Service() {
         handler.removeCallbacks(watch)
         handler.post(watch)
         return START_STICKY
+    }
+
+    // The arrival line is measured for the font size and the way the row reads (arrive()), which the notice itself
+    // doesn't hold: a change of either posts it again, or the line stays as measured until the trip moves on.
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        shown = null
+        post(force = true)
     }
 
     override fun onDestroy() {
@@ -149,6 +162,7 @@ class TripService : Service() {
     }
 
     private fun onFix(location: Location) {
+        if (ending) return
         val f = Fix(location.latitude, location.longitude, location.fixTime(), location.speed, location.fixAccuracy())
         fix = f
         // The watch timer stops while the screen sleeps, and the fix can carry the trip past the last stop's
@@ -160,6 +174,7 @@ class TripService : Service() {
     }
 
     private fun onRough(location: Location) {
+        if (ending) return
         val f = Fix(location.latitude, location.longitude, location.fixTime(), location.speed, location.fixAccuracy())
         rough = f
         alertIfDue()
@@ -312,7 +327,7 @@ class TripService : Service() {
     }
 
     private fun post(force: Boolean = false) {
-        if (!foreground) return
+        if (!foreground || ending) return
         val wait = MIN_GAP_MS - (System.currentTimeMillis() - postedAt)
         if (!force && wait > 0) {
             handler.removeCallbacks(settle)
@@ -329,8 +344,18 @@ class TripService : Service() {
     }
 
     private fun end() {
+        // First, so no fix, tick or alert queued behind this one can post the notification again.
+        ending = true
+        handler.removeCallbacksAndMessages(null)
+        tracking?.invoke()
+        tracking = null
+        cached = null
+        cachedAt = -1L
+        // As onDestroy does, which no longer sees itself as running: an extension's button change can't reach it.
+        if (running === this) { running = null; uk.noammm.kav.ext.TripButtons.changed = null }
         TripBridge.end?.invoke()
         JourneyFile.clear(this)
+        NotificationManagerCompat.from(this).cancel(ID)
         finish()
     }
 
@@ -436,6 +461,21 @@ class TripService : Service() {
             return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) live(ctx, n, accent, pay) else compat(ctx, n, accent, pay)
         }
 
+        // The arrival line as it fits beside the title on one row: measured as Android draws it there, 12 sp in the
+        // system's body font at the phone's font size, against the 72 dp it allows (arrivalLine).
+        private fun arrive(ctx: Context, n: TripNotice): String {
+            val m = ctx.resources.displayMetrics
+            val system = android.content.res.Resources.getSystem()
+            val family = system.getIdentifier("config_bodyFontFamily", "string", "android").takeIf { it != 0 }
+                ?.let { runCatching { system.getString(it) }.getOrNull() } ?: "sans-serif"
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = android.graphics.Typeface.create(family, android.graphics.Typeface.NORMAL)
+                textSize = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 12f, m)
+            }
+            return arrivalLine(n, paint::measureText, android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_DIP, 72f, m),
+                rtlRow = system.configuration.layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL)
+        }
+
         // "Pay" or "Show ticket", through Kav's own screen (PayEntry).
         private fun payAction(ctx: Context, pay: TripPay): Pair<String, PendingIntent> =
             if (pay.ticket != null) T("Show ticket", "הצגת הכרטיס") to PayEntry.pending(ctx, PayEntry.ticket(ctx, pay.ticket), 5)
@@ -470,7 +510,7 @@ class TripService : Service() {
                 .setSmallIcon(R.drawable.ic_trip_notice)
                 .setContentTitle(n.title)
                 .setContentText(n.text)
-                .setSubText(n.arrive)
+                .setSubText(arrive(ctx, n))
                 .setLargeIcon(Icon.createWithBitmap(plateIcon(n.glyph, n.tint)))
                 .setStyle(style)
                 .setShortCriticalText(n.chip)
@@ -494,7 +534,7 @@ class TripService : Service() {
                 .setSmallIcon(R.drawable.ic_trip_notice)
                 .setContentTitle(n.title)
                 .setContentText(n.text)
-                .setSubText(n.arrive)
+                .setSubText(arrive(ctx, n))
                 .setLargeIcon(plateIcon(n.glyph, n.tint))
                 .setProgress(n.max, n.progress, false)
                 .apply { for ((label, pi) in buttons(ctx, pay)) addAction(0, label, pi) }

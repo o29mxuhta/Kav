@@ -266,8 +266,8 @@ fun distanceLabel(m: Double): String =
     if (m < 1000) T("${m.roundToInt()} m", "${m.roundToInt()} מ׳")
     else T("%.1f km", "%.1f ק״מ").format(Locale.US, m / 1000)
 
-// A size in megabytes, "176 MB", kept left to right inside Hebrew, where it would otherwise read "MB 176".
-fun megabytes(mb: Long): String = T.ltr("$mb MB")
+// A size in megabytes, "176 MB", kept left to right inside Hebrew, where it would otherwise read "MB 176", and on one line.
+fun megabytes(mb: Long): String = T.ltr("$mb\u00A0MB")
 
 enum class Mode { TRAM, SUBWAY, TRAIN, BUS, FERRY, CABLE, GONDOLA, FUNICULAR, TAXI, OTHER }
 
@@ -633,7 +633,8 @@ fun AlertRow(shown: RideAlerts.Alert?) {
 @Composable
 private fun AlertTile(alert: RideAlerts.Alert) {
     val open = LocalServiceAlertOpener.current
-    val opens = alert.ids.isNotEmpty()
+    // Without notice ids the sheet still tells the alert's own words.
+    val opens = alert.ids.isNotEmpty() || alert.label.isNotBlank()
     // A quiet tile; the alert's colour comes with its warning glyph, and a chevron where it opens the notice.
     Row(
         Modifier.fillMaxWidth().padding(top = K.gap2)
@@ -675,7 +676,7 @@ fun ServiceAlerts(content: @Composable () -> Unit) {
 @Composable
 fun ServiceAlertSheet(alert: RideAlerts.Alert, onDismiss: () -> Unit) {
     // Kept ones open at once; others are fetched, and translated where they're read in English.
-    var notices by remember(alert, RideAlerts.language) { mutableStateOf(RideAlerts.cachedNotices(alert.ids, alert.source)?.let(RideAlerts::inLanguageKept)) }
+    var notices by remember(alert, RideAlerts.language) { mutableStateOf(if (alert.ids.isEmpty()) emptyList() else RideAlerts.cachedNotices(alert.ids, alert.source)?.let(RideAlerts::inLanguageKept)) }
     var failed by remember(alert) { mutableStateOf(false) }
     var tries by remember(alert) { mutableIntStateOf(0) }
     LaunchedEffect(alert, RideAlerts.language, tries) {
@@ -901,7 +902,7 @@ private val TITLE_DATE = Regex("""(?<![\d.])\d{1,2}[./]\d{1,2}(?:[./](?:\d{4}|\d
 private val TITLE_SPAN = Regex("""\u0000\s*(?:[-${DASH}]|ועד|עד|to|until)\s*\u0000""", RegexOption.IGNORE_CASE)
 // A date's mark with the word that leads it: "from", "מ-", "בתאריך".
 private val TITLE_DATE_WORD = Regex("""(?:(?i:\b(?:from|on|until)\s+)|(?<![א-ת])(?:מיום|ביום|בתאריך|החל\s+מ-?|עד|מ-?|ב-?)\s*)?\u0000""")
-private const val TITLE_EDGES = " \t-,:|()\u2013"
+private val TITLE_EDGES = " \t-,:|()$DASH"
 
 // A notice's title without its dates, which its window under it already says; null when nothing else is left, or
 // what is left is the sheet's own heading.

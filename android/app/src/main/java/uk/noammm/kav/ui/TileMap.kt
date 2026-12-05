@@ -291,6 +291,8 @@ private fun Style.ensureKavLayers() {
     addLayer(markLayer("kav-mark", SRC_MARKS, turns = false).withProperties(
         PropertyFactory.symbolSortKey(Expression.toNumber(Expression.get("order"))),
     ))
+    // A route's marks that turn with the map, as the chevrons on a bus's way to the rider's stop.
+    addLayer(markLayer("kav-mark-turn", SRC_MARKS, turns = true))
     // Each step of the pulse is drawn at once, as a radius read from the features always is: a plain number would
     // otherwise ease to it over the map's default 300 ms.
     val rider = Expression.has("rider")
@@ -365,7 +367,7 @@ private val LIVE_SOURCE = mapOf(
     HALO_OUT to SRC_LIVE_HALOS, GLIDE_HALO_OUT to SRC_GLIDE_HALOS,
     MARK_OUT to SRC_LIVE_MARKS, TURN_OUT to SRC_LIVE_MARKS, "kav-live-mark" to SRC_LIVE_MARKS, "kav-live-turn" to SRC_LIVE_MARKS,
     GLIDE_MARK_OUT to SRC_GLIDE_MARKS, GLIDE_TURN_OUT to SRC_GLIDE_MARKS, GLIDE_MARK to SRC_GLIDE_MARKS, GLIDE_TURN to SRC_GLIDE_MARKS,
-    "kav-mark" to SRC_MARKS,
+    "kav-mark" to SRC_MARKS, "kav-mark-turn" to SRC_MARKS,
 )
 
 // The opacity of the live layers that fade as layers (a focus coming in, All, Vehicles and Stops, their first showing).
@@ -1759,8 +1761,12 @@ internal object SpareMap {
     fun back() { MapPool.resting = false }
 }
 
+// Whether the map looks only at places outside Kav's maps' area (MapArrival.outside), where none of their pieces are.
+private fun outsideMaps(map: MapLibreMap?): Boolean =
+    map?.projection?.visibleRegion?.latLngBounds?.let { MapArrival.outside(it.latitudeSouth, it.longitudeWest, it.latitudeNorth, it.longitudeEast) } ?: false
+
 private val KAV_LAYERS = listOf(
-    *LINES_OUT.toTypedArray(), *LINES_IN.toTypedArray(), *LINES.toTypedArray(), DOT_OUT, DOT_IN, "kav-dot", "kav-mark", *HALO_LAYERS.toTypedArray(), "kav-live-dot",
+    *LINES_OUT.toTypedArray(), *LINES_IN.toTypedArray(), *LINES.toTypedArray(), DOT_OUT, DOT_IN, "kav-dot", "kav-mark", "kav-mark-turn", *HALO_LAYERS.toTypedArray(), "kav-live-dot",
     MARK_OUT, TURN_OUT, GLIDE_MARK_OUT, GLIDE_TURN_OUT, "kav-live-mark", "kav-live-turn", GLIDE_MARK, GLIDE_TURN, RIDER_LAYER,
 )
 
@@ -1915,6 +1921,12 @@ fun TileMap(
     // at a time. Once: a new look's style comes in under the theme's own fade. One whose streets don't come stays
     // hidden and is loaded again by itself (arrival, tries).
     var drawn by remember { mutableStateOf(false) }
+    // Whether its loading shows (the box below), so the map comes in place of it (MapReveal), not as one drawn at once.
+    val loadingShows = remember { booleanArrayOf(false) }
+    // Coming so, it comes from the box's ground: its own still, taken as soon as it has drawn, would be the map itself.
+    // Set with drawn, so the loading stays from the same frame; going: how far it has come (MapReveal).
+    var inPlace by remember { mutableStateOf(false) }
+    val going = remember { mutableFloatStateOf(0f) }
     val arrival = remember { MapArrival() }
     // Its style set again while its streets don't come, and whether a try has failed (said in its place, MapNotLoading).
     var tries by remember { mutableIntStateOf(0) }
@@ -1954,7 +1966,7 @@ fun TileMap(
         val whole = MapView.OnDidFinishRenderingFrameListener { fully, _, _ ->
             if (held[1] == true && awaiting.isEmpty()) {
                 if (!fully) held[2] = true
-                else if (!warming || held[2] == true) when (arrival.whole()) { true -> drawn = true; false -> failing = true; null -> {} }
+                else if (!warming || held[2] == true) when (arrival.whole(outsideMaps(map))) { true -> { inPlace = loadingShows[0] && !firstFrame; going.floatValue = 0f; drawn = true }; false -> failing = true; null -> {} }
             }
         }
         mapView.addOnDidFinishRenderingFrameListener(whole)
@@ -1969,7 +1981,7 @@ fun TileMap(
     val seen = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(style, drawn) {
         if (style == null || drawn) return@LaunchedEffect
-        while (!arrival.stuck(android.os.SystemClock.uptimeMillis())) {
+        while (!arrival.stuck(android.os.SystemClock.uptimeMillis(), outsideMaps(map))) {
             kotlinx.coroutines.delay(500)
             if (!inViewport || !seen.currentState.isAtLeast(Lifecycle.State.STARTED)) arrival.paused(android.os.SystemClock.uptimeMillis())
         }
@@ -1985,6 +1997,9 @@ fun TileMap(
         shownAt = android.os.SystemClock.uptimeMillis()
         onDrawn?.invoke()
         if (firstFrame) show(1f)
+        else if (inPlace) {
+            try { MapReveal.reveal { going.floatValue = it; show(MapReveal.map(it)) } } finally { inPlace = false }
+        }
         else animate(showing(), 1f, animationSpec = tween(250)) { v, _ -> show(v) }
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -2892,7 +2907,7 @@ fun TileMap(
         snapshotFlow { marksFade.value * (outStopsNow?.invoke() ?: 1f) to liveFade.value }.collect { (marksA, liveA) ->
             if (!s.isFullyLoaded) return@collect
             stirred()
-            liveAlpha?.layer("kav-mark", marksA)
+            for (id in listOf("kav-mark", "kav-mark-turn")) liveAlpha?.layer(id, marksA)
             (s.getLayer("kav-live-dot") as? CircleLayer)?.setProperties(PropertyFactory.circleOpacity(liveA), PropertyFactory.circleStrokeOpacity(liveA))
             for (id in listOf("kav-live-mark", "kav-live-turn", GLIDE_MARK, GLIDE_TURN)) liveAlpha?.layer(id, liveA)
             // The rider's halo is a layer of its own (RIDER_HALO), so this is one plain number.
@@ -3101,7 +3116,7 @@ fun TileMap(
                 ?: drawRect(still.tint)
             // Before it has drawn at all, a still it came with (carryStill) rather than its ground.
             val cover = 1f - shown.floatValue
-            if (cover > 0f) still.image?.let { drawImage(it, dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()), alpha = cover) }
+            if (cover > 0f) still.image?.takeIf { !inPlace }?.let { drawImage(it, dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()), alpha = cover) }
                 ?: drawRect(ground, alpha = cover)
         })
         // A map that takes a moment to draw (a trip's page as it opens) shows it's on its way, not an empty box: Kav's
@@ -3110,11 +3125,8 @@ fun TileMap(
         if (!warming && !carryStill) {
             var slow by remember { mutableStateOf(false) }
             LaunchedEffect(Unit) { kotlinx.coroutines.delay(250); slow = true }
-            val waiting by animateFloatAsState(if (slow && !drawn && still.image == null) 1f else 0f, tween(200), label = "mapLoading")
-            // Gone at once as the map comes, so the two are never seen together.
-            if (waiting > 0f && !drawn) Box(Modifier.fillMaxSize().padding(contentPadding).graphicsLayer { alpha = waiting }, contentAlignment = Alignment.Center) {
-                androidx.compose.animation.Crossfade(failing, animationSpec = tween(200), label = "mapFailing") { if (it) MapNotLoading() else LoadingTrack() }
-            }
+            loadingShows[0] = slow && still.image == null
+            MapLoading(loadingShows[0] && !drawn || inPlace, failing, Modifier.fillMaxSize().padding(contentPadding)) { going.floatValue }
         }
 
         val tap by rememberUpdatedState(onTap)
