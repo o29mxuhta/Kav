@@ -59,8 +59,11 @@ jobs:
           python3 -c 'import sys; sys.path.insert(0, "server/otp"); import prepare; print(prepare.clean(*sys.argv[1:], entrances={}))' \
             .cache/israel-gtfs.zip .cache/rail/israel-gtfs.zip
           python3 server/otp/rail_shapes.py cut .cache/rail
+          # The registry dropped the pull once (2 Dec 2026, EOF on the manifest): tried again before the run needs it.
+          for i in 1 2 3 4 5; do docker pull -q "$PFAEDLE" && break || sleep 60; done
           docker run --rm --user "$(id -u):$(id -g)" --memory=4g -v "$PWD/.cache/rail:/w" -w /w "$PFAEDLE" \
-            -x israel.osm.pbf -m rail -i rail.zip > .cache/rail/pfaedle.log 2>&1 || { tail -20 .cache/rail/pfaedle.log; exit 1; }
+            -x israel.osm.pbf -m rail -i rail.zip -P "$(printf '[rail]\nosm_filter_oneway_reverse:\nosm_filter_oneway: oneway=yes')" \
+            > .cache/rail/pfaedle.log 2>&1 || { tail -20 .cache/rail/pfaedle.log; exit 1; }
           python3 server/otp/rail_shapes.py write .cache/rail .cache/rail
           echo "KAV_OSM_SHA256=$(sha256sum .cache/rail/israel.osm.pbf | cut -d' ' -f1)" >> "$GITHUB_ENV"
 
@@ -79,7 +82,12 @@ jobs:
           printf '%s\n' "$KNOWN_HOSTS" > .cache/ssh/known_hosts
           rsync -a -e "ssh -i .cache/ssh/key -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=.cache/ssh/known_hosts" \
             "$TIMETABLE_SOURCE" .cache/saved-timetables/
-          python3 tools/open_data_extra.py .cache/israel-gtfs.zip .cache/saved-timetables .cache/extra.json
+          # data.gov.il was too slow for the busy levels once (5 Dec 2026): three tries, five minutes apart.
+          for try in 1 2 3; do
+            python3 tools/open_data_extra.py .cache/israel-gtfs.zip .cache/saved-timetables .cache/extra.json && break
+            [ "$try" = 3 ] && exit 1
+            sleep 300
+          done
 
       - name: Build
         env:

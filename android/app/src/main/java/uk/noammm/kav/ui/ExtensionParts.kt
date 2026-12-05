@@ -179,8 +179,12 @@ internal fun SourceAvatar(file: File?, name: String, size: Dp, modifier: Modifie
     val px = with(LocalDensity.current) { size.roundToPx() }
     val stamp = bytes?.let { "bytes:${it.size}:${it.contentHashCode()}:$px" } ?: file?.takeIf { it.isFile }?.let { "${it.path}:${it.lastModified()}:$px" }
     val image by produceState(Avatars.cached(stamp), stamp) {
-        if (stamp != null && value == null) value = withContext(Dispatchers.IO) { if (bytes != null) Avatars.decode(bytes, stamp, px) else file?.let { Avatars.decode(it, stamp, px) } }
-        if (stamp == null) value = null
+        value = Avatars.cached(stamp) ?: stamp?.let { imageKey ->
+            withContext(Dispatchers.IO) {
+                if (bytes != null) Avatars.decode(bytes, imageKey, px)
+                else file?.let { Avatars.decode(it, imageKey, px) }
+            }
+        }
     }
     Box(modifier.size(size).clip(shape).background(K.surface3), contentAlignment = Alignment.Center) {
         val img = image
@@ -375,7 +379,7 @@ private fun NoticeCard(onContinue: () -> Unit) {
                 Column(verticalArrangement = Arrangement.spacedBy(K.gap3)) {
                     NoticeRow(Icons.Rounded.Groups, T("Extensions are made by other people, not by Kav.", "תוספים נוצרים על ידי אנשים אחרים, לא על ידי Kav."))
                     NoticeRow(Icons.Rounded.VerifiedUser, T("Kav doesn't review them and isn't responsible for what they do.", "‏Kav לא בוחנת אותם ואינה אחראית למה שהם עושים."))
-                    NoticeRow(Icons.Rounded.Android, T("They're someone else's code, and can do anything Kav can on this phone.", "הם קוד של מישהו אחר, ויכולים לעשות בטלפון הזה כל מה ש-Kav יכולה."))
+                    NoticeRow(Icons.Rounded.Android, T("They're someone else's code, and can do anything Kav can on this phone.", "הם קוד של מישהו אחר, ויכולים לעשות בטלפון הזה כל מה שKav יכולה."))
                     NoticeRow(Icons.Rounded.Gavel, T("Installing one is your own call.", "ההחלטה להתקין תוסף היא שלכם בלבד."))
                 }
                 KavButton(T("Continue", "המשך"), onContinue, wide = true)

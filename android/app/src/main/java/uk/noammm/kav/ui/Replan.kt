@@ -114,7 +114,7 @@ internal fun followedWalk(trip: Transit.Itinerary, step: Step.Walk, walk: List<T
     val walked = Transit.Leg(
         Transit.LegKind.WALK, dep = now, arr = arrive, toStop = last.toStop, meters = walk.sumOf { it.meters },
         shape = walk.flatMap { it.shape }, turns = walk.flatMap { it.turns }, visit = first.visit,
-        insideMeters = walk.sumOf { it.insideMeters },
+        insideMeters = walk.sumOf { it.insideMeters }, insideSeconds = walk.sumOf { it.insideSeconds },
     )
     val shift = arrive - last.arr
     val end = step.legs.last
@@ -215,13 +215,14 @@ private fun legsKept(step: Step, trip: Transit.Itinerary): Int {
 // stop, and the rider's own fix, taken no earlier than that report, has them well behind it. A bus doesn't go back,
 // so at that fix it was ahead of them: they aren't on it. The stop's own listing of the bus vetoes this, but only
 // while it's at least as fresh as that report: an older one is the feed's memory of the bus being there, which can
-// linger long after it left.
+// linger long after it left. One that still has the bus due later than now always vetoes: a bus on its way to the stop
+// along a street its road comes back by, round a loop, is near that later stretch and looks past the stop.
 internal fun busGone(ride: Transit.Leg, r: Transit.Resolved, rider: Fix, now: Long): Boolean {
     val shape = ride.shape
     if (shape.size < 2) return false
     val bus = busOn(ride, r, ride.tripId)?.takeIf { now - it.sampleUtc <= BUS_FRESH_S && rider.at >= it.sampleUtc } ?: return false
     val atStop = r.live[Transit.ArrivalKey(ride.fromStop, ride.tripId)]
-    if (atStop != null && atStop.sampleUtc >= bus.sampleUtc) return false
+    if (atStop != null && (atStop.sampleUtc >= bus.sampleUtc || atStop.rtUtc > now)) return false
     if (distanceToPath(bus.lat, bus.lon, shape) > ON_ROAD_M) return false
     val ahead = alongPath(bus.lat, bus.lon, shape)
     return ahead >= PAST_STOP_M && alongPath(rider.lat, rider.lon, shape) + BEHIND_M + 3 * rider.slack < ahead
@@ -287,9 +288,8 @@ internal fun planFailure(
         }
     }
 
-    // Far from everything still ahead in the trip, and from the step before it. Not while riding: the rider can't
-    // leave the vehicle between stops, and one poor fix (a tunnel, weak signal) shouldn't ask for a new route.
-    if (riding == null && live != null && at > 0) {
+    // Far from everything still ahead in the trip, and from the step before it.
+    if (live != null && at > 0) {
         val ahead = steps.drop(at - 1).flatMap { s ->
             when (s) {
                 is Step.Walk -> listOf(s.leg.shape)
@@ -343,12 +343,27 @@ internal fun failureText(f: Failure, r: Transit.Resolved, now: Long): String? {
     return listOfNotNull(change, next).joinToString("") { "$it. " }.trimEnd().ifEmpty { null }
 }
 
+// What the card's one tap does, said as it turns out: with a later bus there known (next), the planner's route from here
+// is that bus or a better way, and the route is updated; with none known, it's a new route from here. The card's button,
+// the alert's line, and the card's line when the planner found none. While it asks, the button keeps its words.
+internal class ReplanWords(val button: String, val alert: String, val failed: String)
+
+internal fun replanWords(f: Failure): ReplanWords = if (f.next > 0) ReplanWords(
+    T("Update the route", "עדכון המסלול"),
+    T("Tap to update the route", "הקישו לעדכון המסלול"),
+    T("Couldn't update the route. Try again.", "המסלול לא עודכן. נסו שוב."),
+) else ReplanWords(
+    T("New route from here", "מסלול חדש מכאן"),
+    T("Tap for a new route from here", "הקישו למסלול חדש מכאן"),
+    T("Couldn't find a new route. Try again.", "לא נמצא מסלול חדש. נסו שוב."),
+)
+
 // The trip alert for a plan that stopped working, once per failure; the app's card has the new route.
 internal fun replanAlert(journey: ActiveJourney, current: Int, fix: Fix?, now: Long): TripAlert? {
     val steps = buildSteps(journey.trip, journey.fromLabel, journey.toLabel)
     val f = planFailure(steps, current, journey.trip, journey.resolved, journey.chosen, fix, now) ?: return null
     val title = failureTitle(f, journey.resolved)
-    return TripAlert("replan-${f.key}", title, T("Tap for a new route from here", "הקישו למסלול חדש מכאן"), title)
+    return TripAlert("replan-${f.key}", title, replanWords(f).alert, title)
 }
 
 // On a ride's card with a change: how long after the bus the plan changes to the next one of its lines leaves there.

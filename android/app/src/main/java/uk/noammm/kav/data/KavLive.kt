@@ -690,6 +690,26 @@ object KavLive {
         return found
     }
 
+    // The timetable's stop time at a station of a train due there, under way or not yet out: by when it set out, else
+    // by when it leaves and where its line comes from and goes. Null when the timetable can't place it.
+    fun trainStopTime(net: Net, stop: Int, d: Due, line: Line?, now: Long): Int? {
+        if (d.first > 0) trainAt(net, stop, d.first, d.expected)?.let { return it }
+        if (d.aimed <= 0) return null
+        val row = net.trainLeaving(
+            stop, (d.aimed - (now - secondOfDay(now))).toInt(), dayOf(now), goesTo(line?.from.orEmpty()), goesTo(line?.to.orEmpty()),
+        ) ?: return null
+        return (net.dStart[stop] until net.dStart[stop + 1]).map { net.dConn[it] }.firstOrNull { net.tripOf(it) == row.trip }
+    }
+
+    // Whether the train at stop time st, which its line says goes to dest, stops at a station of one of these names
+    // after the stop: on the timetable's trip, as far as dest when works end it early.
+    fun reaches(net: Net, st: Int, dest: String, names: Set<String>): Boolean {
+        val ends = goesTo(dest)
+        val after = (st + 1 until net.tripStart[net.tripOf(st) + 1]).map { net.name[net.stStop[it]] }
+        val end = after.indexOfFirst(ends).takeIf { it >= 0 && !ends(after.last()) } ?: after.lastIndex
+        return after.take(end + 1).any { it in names }
+    }
+
     // A live time on a stop's board: the timetable trip it is, and when that was due at the stop and now is, in
     // seconds from the board's midnight, as its rows count them: a trip from yesterday still running counts past it.
     // to is where a train really goes when that isn't where the timetable has it go, else null. One the timetable has no
@@ -863,7 +883,9 @@ object KavLive {
     }
 
     // The point f (0 to 1) of the way from a to b along the track, where the shape has one between them, else straight;
-    // and the way it heads there, in degrees from north.
+    // and the way it heads there, in degrees from north. The shape is a ride's, which a train doesn't reach before the
+    // rider's station: a station farther than ON_TRACK_M from it isn't on it, and the way is straight, not out to the
+    // shape's nearest point and back (from Nahariya across the sea to Haifa and on to Akko, for one).
     internal fun along(
         shape: List<Pair<Double, Double>>, a: Pair<Double, Double>, b: Pair<Double, Double>, f: Double,
     ): Pair<Pair<Double, Double>, Int> {
@@ -873,6 +895,7 @@ object KavLive {
             val ia = shape.indices.minBy { apart(shape[it], a) }
             val ib = shape.indices.minBy { apart(shape[it], b) }
             when {
+                apart(shape[ia], a) > ON_TRACK_M || apart(shape[ib], b) > ON_TRACK_M -> listOf(a, b)
                 ia < ib -> listOf(a) + shape.subList(ia + 1, ib) + listOf(b)
                 ia > ib -> listOf(a) + shape.subList(ib + 1, ia).reversed() + listOf(b)
                 else -> listOf(a, b)
@@ -892,6 +915,10 @@ object KavLive {
         return a to -1
     }
 
+    // How near a ride's shape a station is when the shape runs through it: every station is within about 130 m of its
+    // line's track.
+    private const val ON_TRACK_M = 500.0
+
     // Whether the timetable's trip goes on from that stop time of it to the stop.
     internal fun goesOn(net: Net, st: Int?, to: Int): Boolean =
         st != null && st >= 0 && to >= 0 && (st + 1 until net.tripStart[net.tripOf(st) + 1]).any { net.stStop[it] == to }
@@ -903,7 +930,7 @@ object KavLive {
     // The stops, in order, of the timetable's trip of this line that left its first stop at first, among those that pass
     // the bus: of the route the ministry names when the timetable has that name, then of the line's kind (type, -1 when
     // not known), the one nearest the bus. Empty if it hasn't the trip, rather than another line's of that number.
-    fun tripStops(net: Net, number: String, name: String, first: Long, lat: Double, lon: Double, type: Int = -1): List<Int> {
+    fun tripStops(net: Net, number: String, name: String, first: Long, lat: Double, lon: Double, type: Int = -1, exactName: Boolean = false): List<Int> {
         fun away(t: Int) = (net.tripStart[t] until net.tripStart[t + 1]).minOf { k ->
             val s = net.stStop[k]
             uk.noammm.kav.ui.metres(lat, lon, net.lat[s], net.lon[s])
@@ -911,7 +938,7 @@ object KavLive {
         val near = net.tripRoute.indices.filter { t ->
             net.rShort[net.tripRoute[t]] == number && startsAt(net.stDep[net.tripStart[t]], first) && away(t) <= ON_TRIP_M
         }
-        val named = near.filter { name.isNotEmpty() && net.rLong[net.tripRoute[it]] == name }.ifEmpty { near }
+        val named = near.filter { name.isNotEmpty() && net.rLong[net.tripRoute[it]] == name }.ifEmpty { if (exactName) emptyList() else near }
         fun kind(t: Int) = type < 0 || net.rType[net.tripRoute[t]] == type
         val trip = named.filter(::kind).ifEmpty { named }.minByOrNull(::away)
             // A trip the timetable hasn't then (the ministry runs some Saturday nights it has none of): any trip of the
@@ -921,6 +948,17 @@ object KavLive {
             }.filter { away(it) <= ON_TRIP_M }.minByOrNull(::away)
             ?: return emptyList()
         return (net.tripStart[trip] until net.tripStart[trip + 1]).map { net.stStop[it] }
+    }
+
+    // A selected departure may have no GPS yet, or be on an expressway far from its next stop.
+    // Its boarding stop and its own route's first point are both timetable locations.
+    internal fun mapTripStops(net: Net, line: Line, first: Long, boarding: Pair<Double, Double>?,
+                              bus: Pair<Double, Double>?, origin: Pair<Double, Double>?): List<Int> {
+        val anchor = boarding ?: bus ?: origin ?: return emptyList()
+        val matched = tripStops(net, line.number, line.name, first, anchor.first, anchor.second, line.type,
+            exactName = origin != null && line.name.isNotEmpty())
+        if (matched.isNotEmpty() || origin == null || origin == anchor || line.name.isBlank()) return matched
+        return tripStops(net, line.number, line.name, first, origin.first, origin.second, line.type, exactName = true)
     }
 
     // A trip's rides as its live layer has them, from the ministry: each ride's own bus, the one

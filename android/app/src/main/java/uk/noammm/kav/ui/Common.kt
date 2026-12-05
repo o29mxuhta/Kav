@@ -18,6 +18,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.Remove
@@ -49,6 +53,8 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import uk.noammm.kav.data.RideAlerts
 import uk.noammm.kav.data.Transit
 import uk.noammm.kav.data.Net
+import uk.noammm.kav.data.Timetable
+import androidx.lifecycle.repeatOnLifecycle
 
 import java.util.Calendar
 import java.util.Locale
@@ -157,7 +163,7 @@ internal fun CrowdLevel(crowd: uk.noammm.kav.data.GoogleCrowd.Crowd) {
         }
         uk.noammm.kav.data.GoogleCrowd.Crowd.Asking -> T("Checking how busy…", "בודקים כמה עמוס…")
         uk.noammm.kav.data.GoogleCrowd.Crowd.Failed -> T("Couldn't check how busy", "לא הצלחנו לבדוק כמה עמוס")
-        uk.noammm.kav.data.GoogleCrowd.Crowd.Unknown -> T("Google has no estimate for this one", "ל-Google אין הערכה לנסיעה הזו")
+        uk.noammm.kav.data.GoogleCrowd.Crowd.Unknown -> T("Google has no estimate for this one", "לGoogle אין הערכה לנסיעה הזו")
         is uk.noammm.kav.data.GoogleCrowd.Crowd.Usual -> usualWords(crowd)
     }
     val said = if (level > 0 && usual == null) T("$words, $level of 5, as Google predicts", "$words, $level מתוך 5, לפי Google") else words
@@ -260,8 +266,8 @@ fun distanceLabel(m: Double): String =
     if (m < 1000) T("${m.roundToInt()} m", "${m.roundToInt()} מ׳")
     else T("%.1f km", "%.1f ק״מ").format(Locale.US, m / 1000)
 
-// A size in megabytes, "176 MB", kept left to right inside Hebrew, where it would otherwise read "MB 176".
-fun megabytes(mb: Long): String = T.ltr("$mb MB")
+// A size in megabytes, "176 MB", kept left to right inside Hebrew, where it would otherwise read "MB 176", and on one line.
+fun megabytes(mb: Long): String = T.ltr("$mb\u00A0MB")
 
 enum class Mode { TRAM, SUBWAY, TRAIN, BUS, FERRY, CABLE, GONDOLA, FUNICULAR, TAXI, OTHER }
 
@@ -467,21 +473,97 @@ fun AgencyMark(routeType: Int, agencyId: Int, tint: Color = K.muted, size: andro
     }
 }
 
+// What a screen that needs the week shows: it; the week arriving (and, once it's in, until it's read, when it was
+// arriving here); the week on the phone not opening; or the moment it's read.
+internal enum class WeekShown { CONTENT, ARRIVING, FAILED, OPENING }
+
+internal fun weekShown(net: Boolean, week: Timetable.State, failed: Boolean, arrived: Boolean): WeekShown = when {
+    net -> WeekShown.CONTENT
+    week != Timetable.State.Ready -> WeekShown.ARRIVING
+    failed -> WeekShown.FAILED
+    arrived -> WeekShown.ARRIVING
+    else -> WeekShown.OPENING
+}
+
+// header: the tab's own, which stays where it is while the week arrives, so the content takes its place under it at once.
 @Composable
-fun WithTimetable(model: uk.noammm.kav.KavModel, content: @Composable (Net) -> Unit) {
-    val net = model.net
-    when {
-        net != null -> content(net)
-        model.netError != null -> Column(Modifier.padding(K.gap4)) {
-            Note(T("Could not open the offline timetable: ${model.netError}", "לא ניתן היה לפתוח את לוח הזמנים הלא מקוון: ${model.netError}"))
+fun WithTimetable(model: uk.noammm.kav.KavModel, header: @Composable () -> Unit, content: @Composable (Net) -> Unit) {
+    var arrived by remember { mutableStateOf(false) }
+    val shown = weekShown(model.net != null, Timetable.state, model.netError != null, arrived)
+    SideEffect { if (shown == WeekShown.ARRIVING) arrived = true }
+    when (shown) {
+        WeekShown.CONTENT -> model.net?.let { content(it) }
+        WeekShown.ARRIVING -> Column(Modifier.fillMaxSize()) {
+            header()
+            WeekArrivingCard(Modifier.padding(horizontal = K.gap4))
+        }
+        WeekShown.FAILED -> Column(Modifier.padding(K.gap4)) {
+            Note(T("Could not open the offline timetable.", "לא ניתן היה לפתוח את לוח הזמנים הלא מקוון."))
             Spacer(Modifier.height(K.gap3))
             KavButton(T("Try again", "נסו שוב"), style = ButtonStyle.Secondary, onClick = {
                 model.netError = null
                 model.netLoadAttempt++
             })
         }
-        else -> LoadingBlock(T("Opening the timetable", "פותחים את לוח הזמנים"))
+        WeekShown.OPENING -> LoadingBlock(T("Opening the timetable", "פותחים את לוח הזמנים"))
     }
+}
+
+// The week on its way, in place of what needs it: what's arriving and how far, or why it's held up and that it goes on
+// by itself. It comes by itself (Timetable.fetch), so nothing here asks for a tap. A row's look: an icon at the start,
+// the title, and under it the bar while bytes come, or a line saying what happens next. Read as one by TalkBack.
+@Composable
+internal fun WeekArriving(modifier: Modifier = Modifier) {
+    val week = Timetable.state
+    // While it shows with Kav in front, a failed try is tried again soon (Timetable.watched).
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            Timetable.watched(true)
+            try { kotlinx.coroutines.awaitCancellation() } finally { Timetable.watched(false) }
+        }
+    }
+    val progress = when (week) {
+        is Timetable.State.Downloading -> week.progress
+        Timetable.State.Missing -> 0f
+        Timetable.State.Ready -> 1f
+        is Timetable.State.Failed -> null
+    }
+    val (title, more) = arrivingWords(week)
+    Column(modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(K.gap3)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(K.gap3)) {
+            Icon(arrivingIcon(week), null, tint = K.dim, modifier = Modifier.size(24.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = K.type.headline)
+                if (more != null) Text(more, style = K.type.subhead, color = K.textSecondary)
+            }
+            if (progress != null) LiveText("${(progress * 100).toInt()}%", style = K.type.subhead.tabular, color = K.textSecondary)
+        }
+        if (progress != null) DownloadTrack(progress)
+    }
+}
+
+// The same in a card of its own, at the top of a screen's content where the week is waited for.
+@Composable
+internal fun WeekArrivingCard(modifier: Modifier = Modifier) = KavCard(modifier) { WeekArriving() }
+
+private fun arrivingIcon(week: Timetable.State) = when ((week as? Timetable.State.Failed)?.why) {
+    Timetable.Why.OFFLINE -> Icons.Rounded.CloudOff
+    Timetable.Why.SPACE -> Icons.Rounded.Storage
+    Timetable.Why.FAILED -> Icons.Rounded.Sync
+    null -> Icons.Rounded.Download
+}
+
+// What the week arriving says, its title and the line under it where there is one, made where it's shown, so it's whole
+// in the language Kav shows now.
+internal fun arrivingWords(week: Timetable.State): Pair<String, String?> = when ((week as? Timetable.State.Failed)?.why) {
+    Timetable.Why.OFFLINE -> T("No connection", "אין חיבור לאינטרנט") to
+        T("The timetable downloads by itself once you're online.", "לוח הזמנים יירד מעצמו כשתתחברו.")
+    Timetable.Why.SPACE -> T("Not enough space on the phone", "אין מספיק מקום בטלפון") to
+        T("Free up some space and the timetable downloads by itself.", "פנו קצת מקום, ולוח הזמנים יירד מעצמו.")
+    Timetable.Why.FAILED -> T("Couldn't download the timetable", "לוח הזמנים לא ירד") to
+        T("Kav tries again by itself.", "Kav תנסה שוב בעצמה.")
+    null -> T("Downloading the timetable", "מורידים את לוח הזמנים") to null
 }
 
 @Composable
@@ -820,7 +902,7 @@ private val TITLE_DATE = Regex("""(?<![\d.])\d{1,2}[./]\d{1,2}(?:[./](?:\d{4}|\d
 private val TITLE_SPAN = Regex("""\u0000\s*(?:[-${DASH}]|ועד|עד|to|until)\s*\u0000""", RegexOption.IGNORE_CASE)
 // A date's mark with the word that leads it: "from", "מ-", "בתאריך".
 private val TITLE_DATE_WORD = Regex("""(?:(?i:\b(?:from|on|until)\s+)|(?<![א-ת])(?:מיום|ביום|בתאריך|החל\s+מ-?|עד|מ-?|ב-?)\s*)?\u0000""")
-private const val TITLE_EDGES = " \t-,:|()\u2013"
+private val TITLE_EDGES = " \t-,:|()$DASH"
 
 // A notice's title without its dates, which its window under it already says; null when nothing else is left, or
 // what is left is the sheet's own heading.
@@ -917,6 +999,7 @@ internal object Sheets {
 fun BottomSheet(
     onDismiss: () -> Unit,
     scrolls: Boolean = false,
+    animateSize: Boolean = true,
     content: @Composable ColumnScope.(close: (then: () -> Unit) -> Unit) -> Unit,
 ) {
     val state = remember { androidx.compose.animation.core.MutableTransitionState(false).apply { targetState = true } }
@@ -988,7 +1071,7 @@ fun BottomSheet(
                 Column(
                     Modifier.then(if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                         .padding(start = K.gap4, end = K.gap4, bottom = K.gap4)
-                        .animateContentSize(androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 500f)),
+                        .then(if (animateSize) Modifier.animateContentSize(spring(dampingRatio = 1f, stiffness = 500f)) else Modifier),
                 ) { content(close) }
             }
         }
@@ -1233,7 +1316,7 @@ private fun StopMark(size: Dp, mode: Mode) {
 private fun NoPhoto(thumb: Dp, look: StopLook) {
     Box(
         Modifier.size(thumb).clip(RoundedCornerShape(K.rTile)).background(K.fill)
-            .semantics { contentDescription = T("No photo of this stop. See it in Street View", "אין תמונה של התחנה. צפייה ב-Street View") }
+            .semantics { contentDescription = T("No photo of this stop. See it in Street View", "אין תמונה של התחנה. צפייה בStreet View") }
             .clickable(role = Role.Button) { openStreet(look) },
         contentAlignment = Alignment.Center,
     ) { Canvas(Modifier.size(thumb * .5f)) { streetGlyph(K.muted) } }

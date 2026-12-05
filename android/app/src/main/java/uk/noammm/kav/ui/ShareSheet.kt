@@ -398,8 +398,9 @@ internal object RouteShots {
         val h = (size.height / scale).roundToInt()
         val camera = fit(legs.flatMap { it.shape }, w, h) ?: return null
         uk.noammm.kav.data.GovMapTiles.mapLibre(ctx)
-        // Kav's own map from the phone, whatever map the screens show: a picture made with nothing asked of a server.
-        val map = MapFile.styleJson(ctx, MapFile.Type.STANDARD, card.look, MapFile.labels, preview = false) ?: return null
+        // Kav's own map, whatever map the screens show: from the phone, with nothing asked of a server once its file is
+        // there, and read from where the file is kept until then (MapPacks.tiles).
+        val map = MapFile.styleJson(ctx, MapFile.Type.STANDARD, card.look, MapFile.labels)
         // With its places' names where it can be drawn with them, else without (labelled).
         for (named in listOf(true, false)) {
             val options = MapSnapshotter.Options(w, h)
@@ -411,7 +412,8 @@ internal object RouteShots {
             val shot = withTimeoutOrNull(10_000) {
                 suspendCancellableCoroutine<RouteShot?> { done ->
                     val snapshotter = MapSnapshotter(ctx, options)
-                    done.invokeOnCancellation { snapshotter.cancel() }
+                    // A timeout cancels from its own thread, and MapSnapshotter is only to be touched on the main thread.
+                    done.invokeOnCancellation { android.os.Handler(android.os.Looper.getMainLooper()).post { snapshotter.cancel() } }
                     snapshotter.start({ s ->
                         fun at(lat: Double, lon: Double) = s.pixelForLatLng(LatLng(lat, lon)).let { Offset(it.x, it.y) }
                         var ride = 0

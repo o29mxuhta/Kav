@@ -169,10 +169,54 @@ object PendingBackup {
 
 class MainActivity : ComponentActivity() {
     private var splashStill: android.view.View? = null
+    // What has to have been drawn on the launch screen before the still may go (the flight's arrow).
+    private var splashReady: () -> Boolean = { true }
 
     private fun dropSplashStill() {
         splashStill?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
         splashStill = null
+    }
+
+    // The still goes once the launch screen has drawn under it twice, with what the exit listener put on it drawn too.
+    // Taken away at once, a frame could show the launch screen's color with no arrow: Android's icon not shown yet and
+    // the flight's not drawn yet.
+    private fun dropSplashStillUnder(splash: android.view.View) {
+        val still = splashStill ?: return
+        var frames = 0
+        fun check() {
+            if (splashStill !== still) return
+            frames++
+            if (frames >= 2 && (splashReady() || frames > 30)) dropSplashStill() else splash.postOnAnimation { check() }
+        }
+        splash.postOnAnimation { check() }
+    }
+
+    // Android takes its launch screen away when Kav reports its copy shown: on the frame after the one that hides the
+    // launch screen, without waiting for that one to reach the screen. When it came late, the launch screen was taken
+    // away first, its icon before its color: a frame with no arrow. Kav waits at the start of the next frame, just
+    // before the report, until the hiding frame is in (at most 200 ms).
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun holdSplashReportUntilShown() {
+        val decor = window.decorView as android.view.ViewGroup
+        decor.setOnHierarchyChangeListener(object : android.view.ViewGroup.OnHierarchyChangeListener {
+            override fun onChildViewAdded(parent: android.view.View?, child: android.view.View?) {
+                if (child !is android.window.SplashScreenView) return
+                decor.setOnHierarchyChangeListener(null)
+                val shown = java.util.concurrent.CountDownLatch(1)
+                // Goes with Android's own transaction that hides the launch screen, on Kav's next drawn frame.
+                val marker = android.view.SurfaceControl.Transaction().addTransactionCommittedListener({ it.run() }) { shown.countDown() }
+                if (window.rootSurfaceControl?.applyTransactionOnDraw(marker) != true) return
+                // Added before Android's own listener, which posts the report: this wait runs just before it.
+                child.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+                    override fun onPreDraw(): Boolean {
+                        child.viewTreeObserver.removeOnPreDrawListener(this)
+                        decor.postOnAnimation { shown.await(200, java.util.concurrent.TimeUnit.MILLISECONDS) }
+                        return true
+                    }
+                })
+            }
+            override fun onChildViewRemoved(parent: android.view.View?, child: android.view.View?) {}
+        })
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -221,20 +265,47 @@ class MainActivity : ComponentActivity() {
                     still.addView(spot, android.widget.FrameLayout.LayoutParams(side, side, android.view.Gravity.CENTER))
                     still.addView(SplashFlight(this, spot, Long.MAX_VALUE, Prefs.accent(this), launchInk),
                         android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+                    // Over the launch screen too, once Android puts it in Kav's window, until it has its arrow.
+                    still.outlineProvider = null
+                    still.translationZ = 1000f
                     (window.decorView as android.view.ViewGroup).addView(still,
                         android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
                     splashStill = still
-                    // In case the hand-over never comes.
-                    still.postDelayed({ dropSplashStill() }, 2500)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) holdSplashReportUntilShown()
+                    // In case the hand-over never comes, 2.5 s from Kav's first frame: from here, a slow start lost the
+                    // still before the hand-over.
+                    window.decorView.doOnPreDraw { still.postDelayed({ if (splashStill === still) dropSplashStill() }, 2500) }
                 }
             }
             splashScreen.setOnExitAnimationListener { splash ->
-                dropSplashStill()
+                dropSplashStillUnder(splash)
                 val icon = splash.iconView
                 // With animations off (or no icon on this launch screen) there is no flight: Kav at once.
                 if (icon == null || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
                     splash.remove()
                     Openings.launched = true
+                    return@setOnExitAnimationListener
+                }
+                // In setup the arrow flies on into Welcome's icon instead (SetupLogo), drawn by setup itself: it is
+                // already drawn under the launch screen, as the launch screen leaves it.
+                if (!Prefs.onboarded(this)) {
+                    val at = IntArray(2).also { icon.getLocationInWindow(it) }
+                    uk.noammm.kav.ui.launchIcon = floatArrayOf(at[0] + icon.width / 2f, at[1] + icon.height / 2f, icon.width.toFloat())
+                    // The launch screen draws the arrow itself as it was left, Android's icon goes the frame after, and
+                    // the frame after that the launch screen clears to setup's arrow under it. It is taken away later,
+                    // when nothing of it shows: taken away at once, it left a frame or two with no arrow.
+                    val still = SplashFlight(this, icon, Long.MAX_VALUE, K.accent.toArgb(), launchInk)
+                    splash.setBackgroundColor(launchBg)
+                    splash.addView(still, android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+                    Openings.launched = true
+                    splash.postOnAnimation {
+                        icon.alpha = 0f
+                        splash.postOnAnimation {
+                            splash.removeView(still)
+                            splash.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                            splash.postDelayed({ splash.remove() }, 500)
+                        }
+                    }
                     return@setOnExitAnimationListener
                 }
                 // How far the launch screen's own animation got, so the arrow takes off from where it is.
@@ -243,6 +314,7 @@ class MainActivity : ComponentActivity() {
                 // The launch screen's color from the first frame, before the animator's first tick sets it.
                 splash.setBackgroundColor(launchBg)
                 splash.addView(flight, android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+                splashReady = { flight.drawn }
                 android.animation.TimeAnimator().apply {
                     setTimeListener { animator, elapsed, sinceLast ->
                         // Let Home's local map draw behind the launch screen before revealing it. A failed map
@@ -296,6 +368,7 @@ class MainActivity : ComponentActivity() {
         MapFile.type = Prefs.mapType(this)
         MapFile.labels = Prefs.mapLabels(this)
         MapFile.buildings3d = Prefs.buildings3d(this)
+        MapFile.keep = Prefs.keepMap(this)
         MapFile.init(this)
         uk.noammm.kav.data.Timetable.init(this)
         uk.noammm.kav.data.Schedules.init(this)
@@ -312,7 +385,7 @@ class MainActivity : ComponentActivity() {
         val fresh = savedInstanceState == null && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
         if (fresh && !uk.noammm.kav.ui.PendingExtension.offer(intent) && !PendingBackup.offer(this, intent?.data)) linkOf(intent)?.let { PendingLink.plan = it }
         if (fresh) intent?.getStringExtra(LineAlerts.EXTRA_STOP)?.let { PendingStop.key = it }
-        if (fresh) intent?.getStringExtra(TicketReader.EXTRA_TICKET)?.let { TicketStore.opened = it }
+        if (fresh) intent?.getStringExtra(uk.noammm.kav.data.PayCalls.EXTRA_TICKET)?.let { TicketStore.opened = it }
         if (fresh) PayEntry.take(this, intent)
         if (fresh) ExtWidgets.take(this, intent)
         // A force stop drops the alerts' alarms.
@@ -359,11 +432,12 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         uk.noammm.kav.ext.Actions.resumed(this)
-        uk.noammm.kav.ui.PayOverlay.disarm()
-        uk.noammm.kav.ui.PayOverlay.split = isInMultiWindowMode
+        uk.noammm.kav.ui.PayOverlay.resumed(this, isInMultiWindowMode)
         // A permission "Pay with Rav-Pass" needs may have been taken away, or given, while Kav was away.
         uk.noammm.kav.ui.PayMode.refresh(this)
         PayEntry.resumed(this)
+        // Kav is in front again after every location prompt, so it sees each refusal here.
+        uk.noammm.kav.ui.LocationTap.note(this)
     }
 
     override fun onPause() {
@@ -425,7 +499,7 @@ class MainActivity : ComponentActivity() {
         if (uk.noammm.kav.ext.SafeStart.take(this, intent)) return
         if (PayEntry.take(this, intent)) return
         if (ExtWidgets.take(this, intent)) return
-        intent.getStringExtra(TicketReader.EXTRA_TICKET)?.let { TicketStore.opened = it; return }
+        intent.getStringExtra(uk.noammm.kav.data.PayCalls.EXTRA_TICKET)?.let { TicketStore.opened = it; return }
         intent.getStringExtra(LineAlerts.EXTRA_STOP)?.let { PendingStop.key = it; return }
         if (uk.noammm.kav.ui.PendingExtension.offer(intent)) return
         if (PendingBackup.offer(this, intent.data)) return
@@ -762,7 +836,8 @@ class KavModel(net: Net? = null, ctx: Context? = null) : ViewModel() {
     var update by mutableStateOf<Updates.Release?>(null)
     var updateDismissed by mutableStateOf(false)
     var updateProgress by mutableStateOf<Float?>(null)
-    var updateError by mutableStateOf<String?>(null)
+    // Made into words when shown (Updates.Said), so they follow the language Kav shows then.
+    var updateError by mutableStateOf<(() -> String)?>(null)
     var updateChecked by mutableStateOf(false)
     var updateFailed by mutableStateOf(false)
 
@@ -812,12 +887,12 @@ class KavModel(net: Net? = null, ctx: Context? = null) : ViewModel() {
         updateProgress = 0f
         try {
             // Checked as the background check's download is (AutoUpdate.accept); one turned away isn't fetched again.
-            val notKav = T("This update isn't signed as the Kav on this phone is", "העדכון הזה לא חתום כמו ה-Kav שבטלפון")
+            fun notKav() = Updates.Said("This update isn't signed as the Kav on this phone is", "העדכון הזה לא חתום כמו הKav שבטלפון")
             val file = withContext(Dispatchers.IO) {
-                if (AutoUpdate.refused(ctx, release)) throw RuntimeException(notKav)
+                if (AutoUpdate.refused(ctx, release)) throw notKav()
                 Updates.download(ctx, release) { done, total ->
                     updateProgress = if (total > 0) done.toFloat() / total else 0f
-                }.also { if (!AutoUpdate.accept(ctx, release, it)) throw RuntimeException(notKav) }
+                }.also { if (!AutoUpdate.accept(ctx, release, it)) throw notKav() }
             }
             updateProgress = 1f
             Updates.install(ctx, file)
@@ -825,7 +900,7 @@ class KavModel(net: Net? = null, ctx: Context? = null) : ViewModel() {
             throw e
         } catch (e: Exception) {
             android.util.Log.e("KavUpdate", "update failed", e)
-            updateError = e.message ?: e.javaClass.simpleName
+            updateError = { e.message ?: e.javaClass.simpleName }
         } finally {
             updateProgress = null
         }
@@ -838,7 +913,7 @@ suspend fun loadNet(ctx: Context): Net = withContext(Dispatchers.Default) {
     netLoadMutex.withLock {
         Loaded.net ?: run {
             // The seven days from today as last downloaded. Kav doesn't come with a week: there's none before the first
-            // download, at setup or at a start without one (TimetableStep).
+            // download (Timetable.fetch).
             val n = uk.noammm.kav.data.Timetable.load(ctx) ?: throw java.io.IOException("No timetable on the phone yet")
             Loaded.store(n)
             n
@@ -854,6 +929,17 @@ private fun Root() {
     val model: KavModel = viewModel { KavModel(Loaded.net, app) }
     // Kav's own handling of its actions, for an extension's Kav.kavAction (ui/ExtActions.kt).
     remember(model) { uk.noammm.kav.ui.kavActions(model) }
+    // Without a week on the phone (a fresh install, setup included, or a copy that didn't read) it's fetched in the
+    // background and Kav opens as always: what needs the week shows it arriving (WeekArriving) and fills in when it's
+    // in. With one, it's read meanwhile.
+    val week = uk.noammm.kav.data.Timetable.state
+    // Kav back in front: a week still on its way is tried for now rather than after a failed try's pause.
+    val front = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(front) { front.repeatOnLifecycle(Lifecycle.State.STARTED) { uk.noammm.kav.data.Timetable.tryNow() } }
+    LaunchedEffect(week) {
+        if (week == uk.noammm.kav.data.Timetable.State.Missing) uk.noammm.kav.data.Timetable.fetch(app)
+        if (week == uk.noammm.kav.data.Timetable.State.Ready) runCatching { loadNet(app) }.onSuccess { if (model.net == null) model.net = it }
+    }
     if (!onboarded) {
         // Its paying step sets paying up with the same popup as Settings.
         Box(Modifier.fillMaxSize()) {
@@ -862,15 +948,6 @@ private fun Root() {
             // Its switch turned off asks here, as in Settings, and is never left waiting for Home.
             uk.noammm.kav.ui.PayOffAskHost()
         }
-        return
-    }
-    // A rider without a week yet (one who set Kav up when it came with one): it's downloaded before anything else, once.
-    // With one on the phone Kav opens at once, as it always did, and reads the week meanwhile; what needs it waits there.
-    LaunchedEffect(uk.noammm.kav.data.Timetable.state) {
-        if (uk.noammm.kav.data.Timetable.state == uk.noammm.kav.data.Timetable.State.Ready) runCatching { loadNet(app) }
-    }
-    if (uk.noammm.kav.data.Timetable.state != uk.noammm.kav.data.Timetable.State.Ready) {
-        TimetableStep()
         return
     }
     // A new version is asked of GitHub at each opening. Vela's recipe (fixes for Google that need no update) comes from
@@ -951,6 +1028,8 @@ private fun Root() {
         uk.noammm.kav.ui.ExtPickHost(model)
         // Extensions' views over the whole screen (the part screen.overlay).
         uk.noammm.kav.ui.ScreenOverlay.Host(model.tab)
+        // Setup's logo taking off as Home comes, over everything, right after setup.
+        uk.noammm.kav.ui.SetupLeavingLayer()
     }
 }
 
@@ -965,7 +1044,7 @@ private fun Shell(model: KavModel) {
     // Keeps the town search sees current. The timetable is only loaded for it when the last town
     // found is unknown or a few kilometres away.
     val roughly = model.here?.let { (it.first * 100).toInt() to (it.second * 100).toInt() }
-    LaunchedEffect(model.seen, roughly) {
+    LaunchedEffect(model.seen, roughly, uk.noammm.kav.data.Timetable.state == uk.noammm.kav.data.Timetable.State.Ready) {
         val at = model.here ?: return@LaunchedEffect
         if (model.seen != Seen.CITY) return@LaunchedEffect
         val app = ctx.applicationContext
@@ -992,16 +1071,19 @@ private fun Shell(model: KavModel) {
     }
 
     LaunchedEffect(model) {
-        snapshotFlow { model.tab to model.netLoadAttempt }.collect { (tab, _) ->
+        // A week still arriving is shown arriving there (WithTimetable), and read once it's in.
+        val ready = { uk.noammm.kav.data.Timetable.state == uk.noammm.kav.data.Timetable.State.Ready }
+        snapshotFlow { Triple(model.tab, model.netLoadAttempt, ready()) }.collect { (tab, _, have) ->
             if (tab != Tab.Stations && tab != Tab.Lines) return@collect
-            if (model.net != null || model.netLoading || model.netError != null) return@collect
+            if (!have || model.net != null || model.netLoading || model.netError != null) return@collect
             model.netLoading = true
             try {
                 model.net = loadNet(ctx).also { net -> launch { uk.noammm.kav.ui.warmLines(ctx, net, model.here) } }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                model.netError = e.message ?: e.javaClass.simpleName
+                // A copy that didn't read is fetched again (Timetable.load), and shown arriving meanwhile.
+                if (ready()) model.netError = e.message ?: e.javaClass.simpleName
             } finally {
                 model.netLoading = false
             }
@@ -1323,9 +1405,9 @@ private fun Shell(model: KavModel) {
         },
         bottomBar = {
             // Settings covers the bar in the overlay above this scaffold; its opening doesn't resize the tabs.
-            val covered = model.report != null || uk.noammm.kav.ui.Sheets.open > 0
+            val covered = model.report != null
             val shown = !model.navigating && !covered
-            Box(Modifier.graphicsLayer { alpha = if (model.settingsOpen) 0f else 1f }) {
+            Box(Modifier.graphicsLayer { alpha = if (model.settingsOpen || uk.noammm.kav.ui.Sheets.open > 0) 0f else 1f }) {
                 if (!shown) Spacer(Modifier.fillMaxWidth().windowInsetsBottomHeight(WindowInsets.safeDrawing))
                 androidx.compose.animation.AnimatedVisibility(
                     shown,
@@ -1991,6 +2073,9 @@ object Prefs {
     fun lineAlerts(ctx: Context): List<LineAlert> = LineAlert.list(store(ctx).getString("lineAlerts", null))
     fun setLineAlerts(ctx: Context, alerts: List<LineAlert>) =
         store(ctx).edit().putString("lineAlerts", LineAlert.json(alerts)).apply()
+    // Whether Kav has asked once to set the alerts' alarms to the minute (Android 12 and up).
+    fun exactAsked(ctx: Context): Boolean = store(ctx).getBoolean("exactAsked", false)
+    fun setExactAsked(ctx: Context) = store(ctx).edit().putBoolean("exactAsked", true).apply()
 
     // An alert swiped away stays quiet until its window ends.
     fun alertQuietUntil(ctx: Context, id: Long): Long =
@@ -2002,7 +2087,7 @@ object Prefs {
         store(ctx).edit().putString("alertsQuiet", o.put(id.toString(), until).toString()).apply()
     }
 
-    fun accent(ctx: Context): Int = store(ctx).getInt("accent", android.graphics.Color.rgb(0x9A, 0xBE, 0xFF))
+    fun accent(ctx: Context): Int = store(ctx).getInt("accent", DefaultAccent.toArgb())
     fun setAccent(ctx: Context, argb: Int) = store(ctx).edit().putInt("accent", argb).apply()
 
     // Kav's language, Hebrew until chosen, as stop names and the map's names are. A rider set up before that, with no
@@ -2065,19 +2150,28 @@ object Prefs {
     fun zuzu(ctx: Context): Boolean = store(ctx).getBoolean("zuzu", false)
     fun setZuzu(ctx: Context, on: Boolean) = store(ctx).edit().putBoolean("zuzu", on).apply()
 
-    // The button over Rav-Pass back to Kav (PayOverlay): on with "Pay with Rav-Pass", and where the button was left.
+    // The button over Rav-Pass back to Kav (Kav payments' BackButton): on with "Pay with Rav-Pass".
     fun payOverlay(ctx: Context): Boolean = store(ctx).getBoolean("payOverlay", false)
     fun setPayOverlay(ctx: Context, on: Boolean) = store(ctx).edit().putBoolean("payOverlay", on).apply()
-    fun payOverlaySpot(ctx: Context): String? = store(ctx).getString("payOverlaySpot", null)
-    fun setPayOverlaySpot(ctx: Context, spot: String) = store(ctx).edit().putString("payOverlaySpot", spot).apply()
 
-    // The ticket reader (TicketReader): the rider's yes, given in Kav's own sheet, and whether a ticket read after a Pay tap
+    // The ticket reader (Kav payments' TicketReader): the rider's yes, given in Kav's own sheet, and whether a ticket read after a Pay tap
     // brings them back to Kav.
     fun tickets(ctx: Context): Boolean = store(ctx).getBoolean("tickets", false)
     fun setTickets(ctx: Context, on: Boolean) = store(ctx).edit().putBoolean("tickets", on).apply()
     // When a Pay tap last opened Rav-Pass: Rav-Pass's Done screen soon after it is a purchase Kav saw.
     fun payTappedAt(ctx: Context): Long = store(ctx).getLong("payTappedAt", 0L)
     fun setPayTappedAt(ctx: Context, at: Long) = store(ctx).edit().putLong("payTappedAt", at).apply()
+    // The Pay tap the button back to Kav is for (PayOverlay), 0 while Kav is in front: kept, so a Kav that Android ended
+    // while the rider paid still says the button is wanted.
+    fun payArmedAt(ctx: Context): Long = store(ctx).getLong("payArmedAt", 0L)
+    fun setPayArmedAt(ctx: Context, at: Long) = store(ctx).edit().putLong("payArmedAt", at).apply()
+    // Play Protect's scanning paused or turned off for Kav payments' install, from the rider's tap on Open Play Protect
+    // until they've seen the reminder to turn it back on (PaySetup): kept, so no way out of setup skips it.
+    fun payScanOff(ctx: Context): Boolean = store(ctx).getBoolean("payScanOff", false)
+    fun setPayScanOff(ctx: Context, off: Boolean) = store(ctx).edit().putBoolean("payScanOff", off).apply()
+    // Paying's move into Kav payments said once, to a rider whose paying was on before it (PayMode.refresh).
+    fun kavPayMoveSaid(ctx: Context): Boolean = store(ctx).getBoolean("kavPayMoveSaid", false)
+    fun setKavPayMoveSaid(ctx: Context) = store(ctx).edit().putBoolean("kavPayMoveSaid", true).apply()
     // A live ticket's quiet notification (TicketNotice): on until the rider turns it off.
 
     // How busy a ride usually is (CrowdChoice): from Kav's server (KavCrowd), from Google (GoogleCrowd), or not shown. A new
@@ -2231,6 +2325,10 @@ object Prefs {
     // the page and its dot from the first frame when it had one.
     fun nearPage(ctx: Context): Int = store(ctx).getInt("nearPage", 0)
     fun setNearPage(ctx: Context, height: Int) = store(ctx).edit().putInt("nearPage", height).apply()
+    // Whether the rider refused Android's location prompt since Kav last had the location (ui/LocationTap.kt); null
+    // before Kav first noted it.
+    fun locationRefused(ctx: Context): Boolean? = store(ctx).let { if (it.contains("locationRefused")) it.getBoolean("locationRefused", false) else null }
+    fun setLocationRefused(ctx: Context, on: Boolean) = store(ctx).edit().putBoolean("locationRefused", on).apply()
 
     fun everyPlanner(ctx: Context): Boolean = store(ctx).getBoolean("everyPlanner", false)
     fun setEveryPlanner(ctx: Context, on: Boolean) = store(ctx).edit().putBoolean("everyPlanner", on).apply()
@@ -2285,6 +2383,17 @@ object Prefs {
         MapFile.Type.entries.firstOrNull { it.name.lowercase() == saved } ?: MapFile.Type.STANDARD
     }
     fun setMapType(ctx: Context, type: MapFile.Type) = store(ctx).edit().putString("mapType", type.name.lowercase()).apply()
+
+    // Kav's own map kept on this phone (setup's Map, Settings' Map), null while setup hasn't asked yet. A rider from
+    // before the question keeps the file they have, and is given none they don't: the first read writes that down.
+    fun keepMap(ctx: Context, onPhone: () -> Boolean = { uk.noammm.kav.data.MapPacks.STANDARD.onPhone(ctx.applicationContext.filesDir) }): Boolean? {
+        val s = store(ctx)
+        val saved = if (s.contains("keepMap")) s.getBoolean("keepMap", false) else null
+        return keepMapOf(saved, s.getBoolean("onboarded", false), onPhone).also { if (saved == null && it != null) setKeepMap(ctx, it) }
+    }
+    fun setKeepMap(ctx: Context, on: Boolean) = store(ctx).edit().putBoolean("keepMap", on).apply()
+    internal fun keepMapOf(saved: Boolean?, onboarded: Boolean, onPhone: () -> Boolean): Boolean? =
+        saved ?: if (onboarded) onPhone() else null
 
     fun seen(ctx: Context): Seen = Seen.entries.firstOrNull { it.name == store(ctx).getString("seen", null) } ?: Seen.CITY
     fun seenPlace(ctx: Context): Transit.Place? = savedPlace(ctx, "seenPlace")

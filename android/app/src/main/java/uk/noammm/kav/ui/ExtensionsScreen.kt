@@ -50,17 +50,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uk.noammm.kav.ext.Capabilities
+import uk.noammm.kav.ext.Community
 import uk.noammm.kav.ext.ExtApp
 import uk.noammm.kav.ext.ExtLog
 import uk.noammm.kav.ext.ExtUses
-import uk.noammm.kav.ext.Extensions
 import uk.noammm.kav.ext.Hub
 import uk.noammm.kav.ext.GitHub
 import uk.noammm.kav.ext.Manifest
-import uk.noammm.kav.ext.Namespace
 import uk.noammm.kav.ext.PageSpecs
 import uk.noammm.kav.ext.Pipeline
 import uk.noammm.kav.ext.NativeGuard
@@ -89,7 +89,7 @@ internal object ExtUi {
     var headerCheck by mutableStateOf<(() -> Unit)?>(null)
     var checking by mutableStateOf(false)
     var wanted by mutableStateOf<String?>(null)
-    // The source cards open on the main page, by key, while Kav runs (null: none, every card closed).
+    // The source cards open on the main page, by key, while Kav runs (null: a lone source's, else none).
     var opened by mutableStateOf<String?>(null)
     // The Settings page a step was opened from (Look's themes): Back from that step returns there.
     var returnTo by mutableStateOf<String?>(null)
@@ -152,8 +152,22 @@ private fun parts(vararg p: String?) = p.filterNotNull().joinToString(" · ", tr
 
 private fun date(s: Long) = if (s <= 0) "" else java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM, T.locale).format(java.util.Date(s * 1000))
 
-// The kept picture of a source, when it has one.
-private fun imageOf(hub: Hub?, key: String?): java.io.File? = key?.let { hub?.images?.file(it) }
+// The source's own picture, or the community picture already on this phone.
+@Composable
+private fun imageOf(hub: Hub?, key: String?): java.io.File? {
+    if (hub == null || key == null) return null
+    ExtUi.tick
+    val local = hub.images?.file(key)?.takeIf { it.isFile }
+    if (local != null) return local
+    return key(hub, key) {
+        val picture by produceState<java.io.File?>(null) {
+            value = withContext(Dispatchers.IO) {
+                Community.cached(hub.dir).firstOrNull { it.key == key }?.let { Community.picture(hub.dir, it) }
+            }
+        }
+        picture
+    }
+}
 
 // Pictures arrive on a thread of their own: the screens draw again when one does.
 private fun watchImages(hub: Hub) {
@@ -166,7 +180,7 @@ private fun reasonWords(reason: String) = when (reason) {
     "malware" -> T("malware", "תוכנה זדונית")
     "credential-theft" -> T("stealing passwords or keys", "גניבת סיסמאות או מפתחות")
     "impersonation" -> T("pretending to be someone else", "התחזות")
-    "kav-bug-abuse" -> T("abusing a bug in Kav", "ניצול באג ב-Kav")
+    "kav-bug-abuse" -> T("abusing a bug in Kav", "ניצול באג בKav")
     else -> reason
 }
 
@@ -175,6 +189,7 @@ private fun fromWords(hub: Hub, i: Registry.Installed) = hub.source(i.source)?.n
 
 // Why something didn't work, in the rider's language where Kav knows it, else as the check said it.
 private fun failure(e: Throwable): String = when {
+    e.message == GitHub.LIMITED -> engineWords(GitHub.LIMITED)
     e is java.io.IOException -> T("Couldn't connect: ", "אי אפשר היה להתחבר: ") + engineWords(e.message ?: "")
     e is TrustError -> T("Didn't pass Kav's checks: ", "הקובץ לא עבר את הבדיקות של Kav: ") + engineWords(e.message ?: "")
     e is Registry.Refused -> T("Not added: ", "לא נוסף: ") + engineWords(e.message ?: "")
@@ -192,9 +207,9 @@ internal fun engineWords(message: String): String {
     val m = message.trim()
     BLOCKED.find(m)?.let { return T("on the security block list (", "ברשימת החסימה האבטחתית (") + reasonWords(it.groupValues[1]) + ")" }
     API.find(m)?.let { return T(m, "נבנה לגרסה אחרת של ממשק התוספים (\u2066${it.groupValues[1]}\u2069)") }
-    FOLDER.find(m)?.let { return T("${it.groupValues[1]}: the folder isn't named as the manifest names the extension", "${it.groupValues[1]}: שם התיקייה לא תואם לשם שבקובץ ה-manifest") }
-    UNSIGNED.find(m)?.let { return T("${it.groupValues[1]} isn't signed by a key Kav trusts for that", "${it.groupValues[1]} לא חתום במפתח ש-Kav סומכת עליו לזה") }
-    UNDECLARED.find(m)?.let { return T("code the manifest doesn't declare: ${it.groupValues[1]}", "קוד שלא מופיע בקובץ ה-manifest: ${it.groupValues[1]}") }
+    FOLDER.find(m)?.let { return T("${it.groupValues[1]}: the folder isn't named as the manifest names the extension", "${it.groupValues[1]}: שם התיקייה לא תואם לשם שבקובץ הmanifest") }
+    UNSIGNED.find(m)?.let { return T("${it.groupValues[1]} isn't signed by a key Kav trusts for that", "${it.groupValues[1]} לא חתום במפתח שKav סומכת עליו לזה") }
+    UNDECLARED.find(m)?.let { return T("code the manifest doesn't declare: ${it.groupValues[1]}", "קוד שלא מופיע בקובץ הmanifest: ‏${it.groupValues[1]}") }
     return when (m) {
         "needs a newer version of Kav" -> T(m, "דורש גרסה חדשה יותר של Kav")
         Manifest.OLDER -> T(m, "נבנה לגרסה ישנה יותר של Kav")
@@ -202,13 +217,14 @@ internal fun engineWords(message: String): String {
         Hub.ALREADY -> T(m, "כבר נוסף")
         GitHub.NO_RELEASE -> T("no such repository, or no release yet", "אין מאגר כזה, או שעוד אין גרסה")
         GitHub.TOKEN_REFUSED -> T(m, "GitHub דחה את הטוקן")
+        GitHub.LIMITED -> T("GitHub is limiting requests from your network. Try again later.", "GitHub מגביל כרגע בקשות מהרשת שלכם. נסו שוב מאוחר יותר.")
         "its latest release has no files", "its latest release has no .kavb bundle" -> T("the latest release has no .kavb bundle", "בגרסה האחרונה אין קובץ ‎.kavb")
         "its latest release has more than one .kavb bundle" -> T("the latest release has more than one .kavb bundle", "בגרסה האחרונה יש יותר מקובץ ‎.kavb אחד")
         "no extensions in it" -> T("no extensions in the bundle", "אין תוספים בחבילה")
         "its icon isn't in it", "its icon isn't a picture in it" -> T("the icon isn't in the bundle", "הסמל לא נמצא בחבילה")
         "its icon isn't a PNG or JPEG of at most 256 KB and 1024 by 1024 pixels" -> T("the icon isn't a PNG or JPEG of at most 256 KB and 1024 by 1024 pixels", "הסמל אינו PNG או JPEG של עד ‎256 KB ו-‎1024×1024 פיקסלים")
         "a theme contribution without its theme" -> T("a theme contribution without a theme", "תרומת ערכת נושא בלי ערכת נושא")
-        "native: its dex isn't in the package" -> T("native: the dex file isn't in the package", "קובץ ה-dex לא נמצא בחבילה")
+        "native: its dex isn't in the package" -> T("native: the dex file isn't in the package", "קובץ הdex לא נמצא בחבילה")
         "couldn't place its code" -> T("couldn't place the extension's code", "אי אפשר היה לשמור את הקוד של התוסף")
         "a tab opens on its own, so it's an entry page" -> T("a tab page must be an entry page", "דף של לשונית חייב להיות דף כניסה")
         "preview it again" -> T("open the preview again", "יש לפתוח שוב את התצוגה המקדימה")
@@ -243,15 +259,30 @@ private fun ExtensionsMain() {
     ExtUi.tick
     var path by rememberSaveable { mutableStateOf("") }
     val steps = path.split('\n').filter { it.isNotEmpty() }
-    fun open(step: String) { path = (steps + step).joinToString("\n") }
+    // Every step is on Settings' one page, which scrolls: each keeps its own place on it (StepPlaces), so a short step
+    // doesn't pull the page up under the one the rider leaves, and Back finds that one where it was.
+    val scroll = LocalSettingsScroll.current
+    val places = remember { StepPlaces() }
+    var place by remember { mutableStateOf<Int?>(null) }
+    var arriving by remember { mutableStateOf<String?>(null) }
+    fun go(to: String) { if (scroll != null) { place = places.move(path, scroll.value, to); arriving = to }; path = to }
+    fun open(step: String) { go((steps + step).joinToString("\n")) }
     fun back() {
         val from = ExtUi.returnTo
         if (steps.size == 1 && from != null) { ExtUi.returnTo = null; SettingsNav.backward = true; SettingsNav.wanted = from }
-        else path = steps.dropLast(1).joinToString("\n")
+        else go(steps.dropLast(1).joinToString("\n"))
     }
     androidx.activity.compose.BackHandler(steps.isNotEmpty()) { back() }
     // A step asked from outside (the crash popup's Open): taken once.
-    ExtUi.wanted?.let { w -> LaunchedEffect(w) { path = w; ExtUi.wanted = null } }
+    ExtUi.wanted?.let { w -> LaunchedEffect(w) { go(w); ExtUi.wanted = null } }
+    // The step gone to at its place, once the page is long enough for it (its first layout); till then it is drawn there.
+    LaunchedEffect(path) {
+        val to = place ?: return@LaunchedEffect
+        if (scroll == null) return@LaunchedEffect
+        kotlinx.coroutines.withTimeoutOrNull(500) { snapshotFlow { scroll.maxValue }.first { it >= to } }
+        scroll.scrollTo(to)
+        arriving = null
+    }
     var adding by remember { mutableStateOf(false) }
     // A bundle file the rider picked (its name and bytes), shown before it's added.
     var file by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
@@ -286,10 +317,20 @@ private fun ExtensionsMain() {
     DisposableEffect(Unit) { onDispose { ExtUi.title = null; ExtUi.headerAdd = null; ExtUi.headerCheck = null; ExtUi.opened = null; ExtUi.returnTo = null } }
     androidx.compose.animation.AnimatedContent(
         path,
-        transitionSpec = { if (depth(targetState) >= depth(initialState)) forward() else backward() },
+        // The page takes the new step's length at once, so it can be at that step's place from the start; the step
+        // going out isn't cut to it as it fades.
+        transitionSpec = {
+            (if (depth(targetState) >= depth(initialState)) forward() else backward()) using
+                androidx.compose.animation.SizeTransform(clip = false) { _, _ -> androidx.compose.animation.core.snap() }
+        },
         label = "extStep",
     ) { at ->
         val step = at.substringAfterLast('\n').ifEmpty { null }
+        // The step going out stays where it was on the screen while it fades, though the page moved to the next one's
+        // place; the one coming in is drawn at its place from its first frame, before the page gets there.
+        val leaving = transition.targetState == androidx.compose.animation.EnterExitState.PostExit
+        val held = if (leaving) places.left(at) else place?.takeIf { at == arriving }
+        Box(if (held != null && scroll != null) Modifier.graphicsLayer { translationY = (scroll.value - held).toFloat() } else Modifier) {
         when {
             step == null -> MainExtensions(hub, ::open) { adding = true }
             step == "sources" -> SourcesScreen(hub, ::open)
@@ -298,6 +339,7 @@ private fun ExtensionsMain() {
                 ?.let { SourcePage(hub, it, ::open, ::back) } ?: LaunchedEffect(step) { back() }
             else -> hub.registry.get(step.removePrefix("e:"))
                 ?.let { ExtensionPage(hub, it) } ?: LaunchedEffect(step) { back() }
+        }
         }
     }
     file?.let { f -> key(f) { AddSourcePopup(hub, null, f) { file = null } } }
@@ -342,6 +384,25 @@ internal fun ExtCheckButton(onCheck: () -> Unit) {
 }
 
 private fun depth(path: String) = if (path.isEmpty()) 0 else path.count { it == '\n' } + 1
+
+// Where each step inside Extensions was on the page (a path, as ExtensionsMain keeps it), while Extensions is open.
+internal class StepPlaces {
+    private val at = HashMap<String, Int>()
+    private var last: Pair<String, Int>? = null
+
+    // The rider goes from one step to another with the page at place: where the step gone to goes. A step back is where
+    // it was left; a step opened starts at its top, also one opened before, since only the steps on the way to the one
+    // gone to are kept.
+    fun move(from: String, place: Int, to: String): Int {
+        at[from] = place
+        last = from to place
+        at.keys.retainAll { it.isEmpty() || it == to || to.startsWith(it + "\n") }
+        return at[to] ?: 0
+    }
+
+    // Where the step last left was on the page, if it is this one.
+    fun left(path: String): Int? = last?.takeIf { it.first == path }?.second
+}
 
 private class SourceRow(val key: String, val name: String, val picture: java.io.File?, val line: String?, val problem: Boolean)
 
@@ -471,7 +532,6 @@ private fun MainExtensions(hub: Hub, open: (String) -> Unit, addSource: () -> Un
     var restart by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(horizontal = K.gap3), verticalArrangement = Arrangement.spacedBy(K.gap3)) {
         SafeModeCard(hub) { restart = true }
-        PlannerChoice(hub)
         if (hub.sources.isEmpty()) KavCard {
             Column(Modifier.fillMaxWidth().padding(vertical = K.gap4), horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(Modifier.size(56.dp).clip(androidx.compose.foundation.shape.CircleShape).background(K.fill), contentAlignment = Alignment.Center) {
@@ -484,9 +544,9 @@ private fun MainExtensions(hub: Hub, open: (String) -> Unit, addSource: () -> Un
         // A bundle file of a source's own name (a test of its next release) stands in for that source while it has
         // nothing of its own yet, so the same name never shows twice.
         val shown = hub.sources.filter { s -> !(s.kind == Hub.Kind.GITHUB && s.bundle.isEmpty() && hub.sources.any { it.kind == Hub.Kind.FILE && it.name == s.name }) }
-        // Which cards are open, by source key, kept while the rider goes into a page and back; every card is closed
-        // to start with.
-        val opened = ExtUi.opened.orEmpty()
+        // Which cards are open, by source key, kept while the rider goes into a page and back. To start with, a lone
+        // source's card is open, so its extensions show at once; with more, every card is closed and all are in sight.
+        val opened = ExtUi.opened ?: if (shown.size == 1) shown.first().key else ""
         for (s in shown) key(s.key) {
             SourceCard(hub, s, opened.split('\n').contains(s.key),
                 onToggle = { ExtUi.opened = opened.split('\n').filter { it.isNotEmpty() }.let { if (s.key in it) it - s.key else it + s.key }.joinToString("\n") },
@@ -518,7 +578,7 @@ private fun MainExtensions(hub: Hub, open: (String) -> Unit, addSource: () -> Un
             InfoHeader(T("Options", "אפשרויות"), T(
                 "Security block list: Kav's signed list of sources and extensions found stealing, spreading malware, pretending to be someone else or abusing a bug in Kav. Security only.\n\n" +
                     "Safe mode: start Kav with every extension off.",
-                "רשימת חסימה אבטחתית: רשימה חתומה של Kav, עם מקורות ותוספים שנתפסו בגניבה, בהפצת תוכנה זדונית, בהתחזות או בניצול באג ב-Kav. רק מטעמי אבטחה.\n\n" +
+                "רשימת חסימה אבטחתית: רשימה חתומה של Kav, עם מקורות ותוספים שנתפסו בגניבה, בהפצת תוכנה זדונית, בהתחזות או בניצול באג בKav. רק מטעמי אבטחה.\n\n" +
                     "מצב בטוח: הפעלת Kav כשכל התוספים כבויים.",
             ))
             ListGroup {
@@ -614,7 +674,7 @@ private fun troubleOf(hub: Hub, i: Registry.Installed): String? = listOfNotNull(
     if (hub.blocked(i) != null) T("Blocked", "חסום") else null,
     if (i.identity in ExtUpdates.updating) T("Updating…", "מתעדכן…") else if (i.identity in ExtUpdates.outdated) T("Needs an update from its maker", "צריך עדכון מהיוצר שלו")
     else if (uk.noammm.kav.ext.MethodHooks.gaps.containsKey(i.identity)) T("Needs an update for this Kav", "צריך עדכון לגרסה הזו של Kav") else null,
-    if (i.problem == NativeGuard.CRASHED) T("Made Kav close", "גרם ל-Kav להיסגר") else if (i.problem.isNotEmpty()) engineWords(i.problem).replaceFirstChar { it.uppercase() } else null,
+    if (i.problem == NativeGuard.CRASHED) T("Made Kav close", "גרם לKav להיסגר") else if (i.problem.isNotEmpty()) engineWords(i.problem).replaceFirstChar { it.uppercase() } else null,
 ).takeIf { it.isNotEmpty() }?.joinToString(" · ", transform = ::iso)
 
 // Anything on its page's Settings card (ExtensionPage): what it adds (addsRows), its screens (extScreenRows), or settings
@@ -721,7 +781,7 @@ private fun SafeModeCard(hub: Hub, onRestart: () -> Unit) {
                     !SafeMode.active -> T("Kav starts with extensions off next time.", "Kav תיפתח עם תוספים כבויים בפעם הבאה.")
                     kept == "crashes" -> T("Kav closed with an error several times, so Kav started with every extension off.",
                         "Kav נסגרה בשגיאה כמה פעמים, ולכן היא נפתחה כשכל התוספים כבויים.")
-                    kept == null -> T("Extensions come back on the next time Kav opens.", "התוספים יחזרו לפעול בפעם הבאה ש-Kav תיפתח.")
+                    kept == null -> T("Extensions come back on the next time Kav opens.", "התוספים יחזרו לפעול בפעם הבאה שKav תיפתח.")
                     else -> T("Kav started with every extension off, as you asked.", "Kav נפתחה כשכל התוספים כבויים, כפי שביקשתם.")
                 },
                 style = K.type.subhead,
@@ -729,36 +789,6 @@ private fun SafeModeCard(hub: Hub, onRestart: () -> Unit) {
             if (kept != null) KavButton(T("Turn extensions back on", "הפעלת התוספים מחדש"), { SafeMode.set(hub.dir, false); ExtUi.changed(); onRestart() },
                 Modifier.padding(top = K.gap3), style = ButtonStyle.Secondary)
         }
-    }
-}
-
-// Each extension's planner the rider switched on, with a tab of its own on the results, and why it doesn't plan when it
-// doesn't. Its tab never quietly turns into Kav's.
-@Composable
-private fun PlannerChoice(hub: Hub) {
-    ExtUi.tick
-    for (ns in Selections.planners) PlannerCard(hub, ns)
-}
-
-@Composable
-private fun PlannerCard(hub: Hub, ns: Namespace) {
-    val ctx = LocalContext.current
-    val installed = hub.registry.installed.firstOrNull { it.namespace == ns }
-    val name = installed?.displayName ?: T.ltr(ns.key)
-    val why = when {
-        SafeMode.active -> T("Off while Kav is in safe mode.", "כבוי כל עוד Kav במצב בטוח.")
-        Extensions.registered(ns, Capabilities.PLAN) -> null
-        installed == null -> T("Not installed. Searches say so instead of planning.", "לא מותקן. החיפושים יודיעו על כך במקום לתכנן.")
-        hub.blocked(installed) != null -> T("Blocked by the security block list.", "חסום ברשימת החסימה האבטחתית.")
-        !hub.active(installed) -> T("Turned off.", "כבוי.")
-        else -> T("No planner Kav can run, so Kav doesn't ask this extension.", "אין כאן מתכנן ש-Kav יכולה להריץ, ולכן Kav לא פונה לתוסף הזה.")
-    }
-    KavCard {
-        Text(T("Plans trips in its own tab: ${named(name)}", "מתכנן מסלולים בלשונית משלו: ${named(name)}"), style = K.type.body)
-        Text(why ?: T("Ready.", "מוכן."), style = K.type.subhead, color = if (why == null) K.realtime else K.problem)
-        KavButton(T("Remove its tab", "הסרת הלשונית שלו"), {
-            Selections.setPlanner(ExtApp.dir(ctx), ns, false); ExtUi.changed()
-        }, Modifier.padding(top = K.gap3), style = ButtonStyle.Secondary)
     }
 }
 
@@ -891,7 +921,7 @@ private fun ExtensionPage(hub: Hub, i: Registry.Installed) {
         // Kav turned it off itself, after its code made Kav close twice (NativeGuard): said here, with the way back.
         if (i.problem == NativeGuard.CRASHED) Box(Modifier.padding(top = K.gap3)) {
             Notice(Icons.Rounded.PauseCircle, T("Turned off by Kav", "‏Kav כיבתה את התוסף"),
-                T("Made Kav close twice", "גרם ל-Kav להיסגר פעמיים"), T("Turn on", "הפעלה"),
+                T("Made Kav close twice", "גרם לKav להיסגר פעמיים"), T("Turn on", "הפעלה"),
             ) { switchOn(ctx, hub, i.identity, true) }
         }
         // One card for everything the rider sets: what it adds, its screens, then its own settings. Only while it's on: it
@@ -1069,7 +1099,7 @@ private fun clock(s: Long): String = java.text.SimpleDateFormat("d MMM HH:mm:ss"
 @Composable
 private fun TokenLine() = Text(
     T("A token that can read the repository's contents. It's kept on this phone and sent only to GitHub.",
-        "טוקן עם הרשאת קריאה לתוכן המאגר. הוא נשמר בטלפון הזה ונשלח רק ל-GitHub."),
+        "טוקן עם הרשאת קריאה לתוכן המאגר. הוא נשמר בטלפון הזה ונשלח רק לGitHub."),
     style = K.type.subhead,
 )
 
@@ -1112,9 +1142,9 @@ private fun RemoveSourceDialog(hub: Hub, s: Hub.Source, dismiss: () -> Unit, onR
 // drawn in place would have no height to fill. scrolls: the whole sheet scrolls; off for one that keeps its buttons in
 // view and scrolls what's above them itself.
 @Composable
-internal fun Sheet(onDismiss: () -> Unit, scrolls: Boolean = true, content: @Composable ColumnScope.(close: (then: () -> Unit) -> Unit) -> Unit) {
+internal fun Sheet(onDismiss: () -> Unit, scrolls: Boolean = true, animateSize: Boolean = true, content: @Composable ColumnScope.(close: (then: () -> Unit) -> Unit) -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Box(Modifier.fillMaxSize().statusBarsPadding()) { BottomSheet(onDismiss, scrolls = scrolls, content = content) }
+        Box(Modifier.fillMaxSize().statusBarsPadding()) { BottomSheet(onDismiss, scrolls = scrolls, animateSize = animateSize, content = content) }
     }
 }
 
@@ -1131,20 +1161,28 @@ private fun AddSourceSheet(hub: Hub, onFile: () -> Unit, onClose: () -> Unit) {
     val parsed = parts.map { it to GitHub.repoOf(it) }
     val bad = parsed.firstOrNull { it.second == null }?.first
     // The kept list at once, then a fresh one when the kept copy is a day old; nothing at all when there's none.
-    var listed by remember { mutableStateOf<List<uk.noammm.kav.ext.Community.Suggestion>>(emptyList()) }
+    var listed by remember { mutableStateOf<List<Community.Suggestion>>(emptyList()) }
     LaunchedEffect(Unit) {
-        listed = io { uk.noammm.kav.ext.Community.cached(hub.dir) }.getOrDefault(emptyList())
-        io { uk.noammm.kav.ext.Community.refresh(hub.dir, ExtApp.Http) }.onSuccess { listed = it }
+        listed = io { Community.cached(hub.dir) }.getOrDefault(emptyList())
+        io { Community.refresh(hub.dir, ExtApp.Http) }.onSuccess { listed = it }
     }
     ExtUi.tick
-    val suggested = uk.noammm.kav.ext.Community.suggest(listed, hub.sources.map { it.key }.toSet())
-    Sheet(onClose) { close ->
+    val suggested = Community.suggest(listed, hub.sources.map { it.key }.toSet())
+    Sheet(onClose, animateSize = false) { close ->
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(K.gap3)) {
-            SheetHeader(T("Add a source", "הוספת מקור"), { close(onClose) })
+            SheetHeader(T("Add a source", "הוספת מקור"), { close(onClose) }) {
+                KavIconButton(
+                    Icons.Rounded.Lock,
+                    if (privateRepo) T("Hide GitHub token field", "הסתרת שדה הטוקן") else T("Private repository", "מאגר פרטי"),
+                    { privateRepo = !privateRepo },
+                    tint = if (privateRepo) K.accentInk else K.textSecondary,
+                    size = 36.dp,
+                )
+            }
             // The field and its Add as one row: the arrow at its end takes the accent once what's typed is a repository,
             // and the keyboard's own key adds too. The field's own hint says what to type.
             val ready = parts.isNotEmpty() && bad == null && queue.isEmpty()
-            val add = { if (ready) queue = parsed.mapNotNull { it.second }.map { it to token.trim() } }
+            val add = { if (ready) queue = parsed.mapNotNull { it.second }.map { it to if (privateRepo) token.trim() else "" } }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(K.gap2)) {
                 KavField(text, { text = it }, "github.com/owner/repo", Modifier.weight(1f), keyboard = androidx.compose.ui.text.input.KeyboardType.Uri,
                     ime = androidx.compose.ui.text.input.ImeAction.Go, onIme = add)
@@ -1157,12 +1195,6 @@ private fun AddSourceSheet(hub: Hub, onFile: () -> Unit, onClose: () -> Unit) {
                 ) { Icon(Icons.AutoMirrored.Rounded.ArrowForward, T("Add", "הוספה"), tint = ink, modifier = Modifier.size(22.dp)) }
             }
             if (bad != null) Text(T("Not a GitHub repository: ", "לא מאגר GitHub: ") + T.ltr(bad.take(60)), style = K.type.subhead, color = K.problem)
-            // A private repository: its row unfolds a field for the token.
-            androidx.compose.animation.AnimatedVisibility(!privateRepo, enter = unfold, exit = fold) {
-                ListGroup {
-                    row { ListRow(T("Private repository", "מאגר פרטי"), leading = { Icon(Icons.Rounded.Lock, null, tint = K.dim) }, onClick = { privateRepo = true }, chevron = false) }
-                }
-            }
             androidx.compose.animation.AnimatedVisibility(privateRepo, enter = unfold, exit = fold) {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(K.gap2)) {
                     KavField(token, { token = it }, T("GitHub token", "טוקן של GitHub"), Modifier.fillMaxWidth(), secret = true)
@@ -1178,7 +1210,7 @@ private fun AddSourceSheet(hub: Hub, onFile: () -> Unit, onClose: () -> Unit) {
                         for (x in suggested) row {
                             key(x.key) {
                                 ListRow(x.name, subtitle = T.ltr("github.com/${x.repo}"), subtitleMaxLines = Int.MAX_VALUE,
-                                    leading = { SourceAvatar(uk.noammm.kav.ext.Community.picture(hub.dir, x), x.name, 40.dp, kav = ExtApp.kavMade(x.key)) },
+                                    leading = { SourceAvatar(Community.picture(hub.dir, x), x.name, 40.dp, kav = ExtApp.kavMade(x.key)) },
                                     onClick = { if (queue.isEmpty()) queue = listOf(x.repo to "") }, chevron = false,
                                     trailing = { Icon(Icons.Rounded.Add, T("Add", "הוספה"), tint = K.accentInk, modifier = Modifier.size(20.dp)) })
                             }
@@ -1222,6 +1254,7 @@ internal fun AddSourcePopup(hub: Hub?, repo: String?, file: Pair<String, ByteArr
         io { if (repo != null) ready.preview(repo, token) else ready.previewFile(file!!.first, file.second) }.onSuccess { p = it }.onFailure { failed = failure(it) }
     }
     val ready = p
+    val sourceKey = ready?.source?.key ?: repo?.let { Hub.Source.github(it) }
     val title = ready?.source?.name ?: if (failed != null) (repo ?: file?.first.orEmpty()) else T("Checking…", "בודקים…")
     val canAdd = ready != null && ready.blocked == null && !ready.already
     Popup({ done(false) }, {
@@ -1242,9 +1275,7 @@ internal fun AddSourcePopup(hub: Hub?, repo: String?, file: Pair<String, ByteArr
         CentredHeader(
             {
                 Box(contentAlignment = Alignment.Center) {
-                    // The picture its card will show: Kav's icon for Kav's own source, else the one its bundle brings
-                    // (read with the bundle, no request of its own).
-                    SourceAvatar(imageOf(h, ready?.source?.key), title, 72.dp, kav = ready?.let { ExtApp.kavMade(it.source.key) } == true, bytes = ready?.bundle?.icon)
+                    SourceAvatar(imageOf(h, sourceKey), title, 72.dp, kav = sourceKey?.let(ExtApp::kavMade) == true, bytes = ready?.bundle?.icon)
                     if (p == null && failed == null) Spinner(80.dp, track = androidx.compose.ui.graphics.Color.Transparent, arc = K.accent)
                 }
             },
@@ -1371,7 +1402,7 @@ internal fun CrashedPrompt(items: List<Pair<String, String>>, onOk: () -> Unit, 
         }
     }) {
         for ((_, name) in items) Text(
-            T("${iso(name)} was turned off after making Kav close", "${iso(name)} כובה אחרי שגרם ל-Kav להיסגר"),
+            T("${iso(name)} was turned off after making Kav close", "${iso(name)} כובה אחרי שגרם לKav להיסגר"),
             style = K.type.headline,
         )
     }

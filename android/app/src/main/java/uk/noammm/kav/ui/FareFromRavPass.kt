@@ -12,12 +12,10 @@ import uk.noammm.kav.data.RavPassProfiles
 
 // The fare profile from Rav-Pass (Noam, 19 Nov 2026): "Get it from Rav-Pass" opens Rav-Pass's Profile tab, and only within
 // WAIT_MS of that tap, and only on that screen, the ticket reader reads the profile name it shows (its view profile_type)
-// and nothing else (TicketReader.readFare). The name is matched against Rav-Pass's own list (RavPassProfiles); the match
+// and nothing else (Kav payments' TicketReader.readFare, which hands it to done through PayBridge). The name is matched against Rav-Pass's own list (RavPassProfiles); the match
 // sets Kav's fare profile and the rider is brought back. No match leaves the choice by hand, which is always there.
 internal object FareFromRavPass {
     const val WAIT_MS = 2 * 60_000L
-    val PROFILE_TYPE: String get() = "${PayApp.current.pkg}:id/profile_type"
-    val PROFILE_TYPE_TITLE: String get() = "${PayApp.current.pkg}:id/profile_type_title"
 
     // What was found last, read again whenever it changes.
     var found by mutableStateOf<String?>(null)
@@ -70,9 +68,9 @@ internal object FareFromRavPass {
         val app = PayApp.current
         return when (p[0]) {
             "nofare" -> T("${app.label()} shows “$shown”, which Kav has no fare profile for. Choose one by hand.",
-                "${app.heIn} מופיע “$shown”, ול-Kav אין פרופיל הנחה כזה. בחרו פרופיל ידנית.")
+                "${app.heIn} מופיע “$shown”, ולKav אין פרופיל הנחה כזה. בחרו פרופיל ידנית.")
             "unknown" -> T("${app.label()} shows “$shown”, which Kav doesn't know. Choose one by hand.",
-                "${app.heIn} מופיע “$shown”, ש-Kav לא מכירה. בחרו פרופיל ידנית.")
+                "${app.heIn} מופיע “$shown”, שKav לא מכירה. בחרו פרופיל ידנית.")
             "several" -> T("${app.label()} shows more than one profile (“$shown”). Choose one by hand.",
                 "${app.heIn} מופיע יותר מפרופיל אחד (“$shown”). בחרו פרופיל ידנית.")
             "nothing" -> T("${app.label()} shows no discount profile. Choose one by hand.", "${app.heIn} לא מופיע פרופיל הנחה. בחרו פרופיל ידנית.")

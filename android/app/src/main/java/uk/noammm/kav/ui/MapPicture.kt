@@ -2,9 +2,11 @@ package uk.noammm.kav.ui
 
 import android.content.Context
 import android.graphics.BitmapFactory
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -17,15 +19,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Text
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -33,6 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -46,6 +52,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -68,9 +75,18 @@ import kotlin.math.roundToInt
 // Home's map, live, from under the search to under the places' tiles: the step of the trip on now as the trip's own map
 // shows it (NavigateMap), or with no trip the vehicles around the rider as the Live tab draws them, from the same asking
 // of Kav's server (KavLive.area). North up and leaning, centered on the rider, with only their arrow turning with the
-// way the phone faces: a picture of where they are, never following as navigation does. Drawn from Kav's own map on the
-// phone alone: nothing is asked of a map server for it.
+// way the phone faces: a picture of where they are, never following as navigation does. Drawn from Kav's own map, read
+// online until it's on the phone when BEFORE_PACK allows it.
 internal object HomeMap {
+    // Home's map, and the map drawn out of sight for the next screen (MapWarmUp), show Kav's own map before its file is
+    // on the phone, read from where the file is kept as any online map is: its host sees which pieces are asked for,
+    // roughly where the rider is. false: both wait for the file, and nothing is asked of a map server for them.
+    const val BEFORE_PACK = true
+
+    // Whether Home's map and the warm-up map are drawn with this map type: one from the phone, or Kav's own read online
+    // as BEFORE_PACK allows; never one that would ask another server for where the rider is, unasked.
+    fun draws(p: uk.noammm.kav.data.MapTileProvider) = !p.online() || (BEFORE_PACK && p === uk.noammm.kav.data.MapTileProvider.Standard)
+
     // The launch screen stays over Home until its map has a frame to show.
     var pending = false
     // Where the rider was last, kept in the cache folder: the map shows there from the first frame, before the phone
@@ -94,48 +110,90 @@ internal object HomeMap {
     }
 
     // Whether Home leaves the map its room: decided from the first frame, so the list never moves when it comes.
-    fun shown(ctx: Context, here: Pair<Double, Double>?) = MapPacks.STANDARD.state is MapPack.State.Ready &&
+    fun shown(ctx: Context, here: Pair<Double, Double>?) = (MapPacks.STANDARD.state is MapPack.State.Ready || BEFORE_PACK) &&
         uk.noammm.kav.hasLocationPermission(ctx) && (here != null || place(ctx) != null)
 }
 
 // Kav's zoom of Home's map with no trip, as it was before 516dbd4 (MapLibre 15.5 at 420 dpi: Kav's zoom less 1 and the density steps).
-private const val HOME_Z = 17.9f
+internal const val HOME_Z = 17.9f
 
 // The arrow on Home's trip map turns by this many degrees at a time with the compass: each turn sends the trip's marks
 // to the map again.
 private const val HOME_TURN = 15f
 
 // The map, fading into the page at its foot. padding: what of it the search and the tiles cover, so what it shows is in
-// the part between them. Kav's pulse shows there if the map takes a while to draw.
+// the part between them. Its room is there from the first frame, but nothing of the map is drawn or read out until its
+// streets have (no ground, arrow or vehicles on their own): Home's own ground shows there, with Kav's pulse if the map
+// takes a while, or once a try has failed, that it didn't load and comes by itself. The map then comes in from that
+// ground in place of the pulse (MapReveal), at once if the launch screen is still up.
 @Composable
 internal fun HomeLiveMap(model: KavModel, padding: PaddingValues, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     // The compass is on while it shows (MainActivity's heading).
     DisposableEffect(Unit) {
         model.homeMapShown = true
-        HomeMap.pending = true
+        // The launch screen waits for a map drawn from the phone, which takes a moment; one read online could keep it
+        // up to its limit.
+        HomeMap.pending = MapPacks.STANDARD.state is MapPack.State.Ready
         onDispose { model.homeMapShown = false; HomeMap.pending = false }
     }
     LaunchedEffect(model.here) { model.here?.let { HomeMap.keep(ctx, it) } }
     var drawn by remember { mutableStateOf(false) }
     var slow by remember { mutableStateOf(false) }
+    var failing by remember { mutableStateOf(false) }
     // Coming back to Home, its map stands on its last still until it has drawn (MapStills.homeAt): no pulse over it.
     val pictured = remember { model.activeJourney == null && (model.here ?: HomeMap.place(ctx))?.let(MapStills::homeAt) != null }
+    val seen = drawn || pictured
+    // How much of the drawn map shows through Home's ground.
+    val reveal = remember { mutableFloatStateOf(if (pictured) 1f else 0f) }
+    // Whether it's coming in place of the pulse, set with drawn so the pulse stays from the same frame, and how far it
+    // has got (MapReveal).
+    var inPlace by remember { mutableStateOf(false) }
+    val going = remember { mutableFloatStateOf(0f) }
+    val ground = K.bg
     LaunchedEffect(Unit) { delay(600); slow = true }
     Box(modifier) {
-        val journey = model.activeJourney
-        if (journey != null) HomeTripMap(model, journey, model.heading?.let { ((it / HOME_TURN).roundToInt() * HOME_TURN) % 360f }, padding) { drawn = true; HomeMap.pending = false }
-        else (model.here ?: HomeMap.place(ctx))?.let { HomeBusesMap(model, it, model.heading, padding) { drawn = true; HomeMap.pending = false } }
+        Box(Modifier.fillMaxSize()
+            .drawWithContent { if (seen) { drawContent(); if (reveal.floatValue < 1f) drawRect(ground, alpha = 1f - reveal.floatValue) } }
+            .then(if (seen) Modifier else Modifier.clearAndSetSemantics {})) {
+            AnimatedContent(model.activeJourney, contentKey = { it != null }, transitionSpec = {
+                fadeIn(tween(220)) togetherWith fadeOut(tween(180))
+            }, label = "homeTripMap") { journey ->
+                VeilMaps()
+                val ready = {
+                    // At once only under the launch screen: Home opened from setup has none over it.
+                    val launching = HomeMap.pending && !Openings.launched
+                    val pulsed = slow && !seen && !launching
+                    inPlace = pulsed; going.floatValue = 0f
+                    drawn = true; HomeMap.pending = false
+                    scope.launch {
+                        when {
+                            launching -> reveal.floatValue = 1f
+                            pulsed -> try {
+                                MapReveal.reveal { going.floatValue = it; reveal.floatValue = MapReveal.map(it) }
+                            } finally { inPlace = false }
+                            else -> animate(reveal.floatValue, 1f, animationSpec = tween(250)) { v, _ -> reveal.floatValue = v }
+                        }
+                    }
+                    Unit
+                }
+                val stuck = { f: Boolean -> failing = f }
+                if (journey != null) HomeTripMap(model, journey, model.heading?.let { ((it / HOME_TURN).roundToInt() * HOME_TURN) % 360f }, padding, ready, stuck)
+                else (model.here ?: HomeMap.place(ctx))?.let { HomeBusesMap(model, it, model.heading, padding, !pictured, ready, stuck) }
+            }
+        }
         Box(Modifier.fillMaxSize().backdrop { drawRect(Brush.verticalGradient(0.55f to K.bg.copy(alpha = 0f), 1f to K.bg)) })
-        AnimatedVisibility(slow && !drawn && !pictured, Modifier.fillMaxSize().padding(padding), enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
-            Box(contentAlignment = Alignment.Center) { LoadingPulse(T("Loading the map", "טוענים את המפה")) }
+        MapLoading(slow && !seen || inPlace, failing, Modifier.fillMaxSize().padding(padding), T("Loading the map", "טוענים את המפה")) {
+            going.floatValue
         }
     }
 }
 
-// The trip's step on now, as the trip's map shows it, north up and centered on the rider where that map follows them.
+// The trip's step on now, as the trip's map shows it, north up and centered on the rider throughout the trip.
 @Composable
-private fun HomeTripMap(model: KavModel, journey: ActiveJourney, heading: Float?, padding: PaddingValues, onDrawn: () -> Unit) {
+private fun HomeTripMap(model: KavModel, journey: ActiveJourney, heading: Float?, padding: PaddingValues, onDrawn: () -> Unit,
+    onFailing: (Boolean) -> Unit) {
     val steps = remember(journey.trip, journey.fromLabel, journey.toLabel) { buildSteps(journey.trip, journey.fromLabel, journey.toLabel) }
     val current = model.journeyStep.coerceIn(0, steps.lastIndex)
     val step = steps.getOrNull(current)
@@ -146,15 +204,17 @@ private fun HomeTripMap(model: KavModel, journey: ActiveJourney, heading: Float?
         ?.let { it as Step.Wait }?.let { boardingChoice(it.ride, it.wait, journey.chosen[it.legIndex] ?: 0) }
     val fix = model.fix
     val seen = model.roughFix?.takeIf { rough -> fix == null || rough.at > fix.at + 10 } ?: fix
-    NavigateMap(journey.trip, journey.resolved, step, journey.chosen, waitingFor, model.here, seen, heading, now,
+    NavigateMap(journey.trip, journey.resolved, step, journey.chosen, waitingFor, model.here ?: HomeMap.place(LocalContext.current), seen, heading, now,
         riding = step is Step.Ride, modifier = Modifier.fillMaxSize(), contentPadding = padding, attribution = false,
-        still = true, onDrawn = onDrawn)
+        still = true, onDrawn = onDrawn, onFailing = onFailing, firstFrame = true)
 }
 
 // The vehicles around the rider, merged where they'd lie on one another as on the Live tab, asked about while Home is
-// in front as often as the Live tab asks. Kept for the Live tab too, which then opens with them (LiveMemory).
+// in front as often as the Live tab asks. Kept for the Live tab too, which then opens with them (LiveMemory). instant:
+// shown at once when drawn, under HomeLiveMap's own fade from Home's ground; else from the still it came with.
 @Composable
-private fun HomeBusesMap(model: KavModel, here: Pair<Double, Double>, heading: Float?, padding: PaddingValues, onDrawn: () -> Unit) {
+private fun HomeBusesMap(model: KavModel, here: Pair<Double, Double>, heading: Float?, padding: PaddingValues, instant: Boolean,
+    onDrawn: () -> Unit, onFailing: (Boolean) -> Unit) {
     val ctx = LocalContext.current
     val density = LocalDensity.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -229,7 +289,7 @@ private fun HomeBusesMap(model: KavModel, here: Pair<Double, Double>, heading: F
     )
     TileMap(listOf(here), Modifier.fillMaxSize(), follow = Follow(here.first, here.second, 0f, HOME_Z, centered = true),
         contentPadding = padding, geometry = geometry, live = live, rider = me.markers.firstOrNull(), riderHeading = heading,
-        recenterControl = false, attribution = false, onDrawn = onDrawn, firstFrame = true, touch = false, name = "home",
+        recenterControl = false, attribution = false, onDrawn = onDrawn, onFailing = onFailing, firstFrame = instant, touch = false, name = "home",
         carryStill = true)
 }
 
@@ -247,7 +307,8 @@ internal suspend fun snapshot(ctx: Context, style: (named: Boolean) -> String, c
         return withTimeoutOrNull(wait) {
             suspendCancellableCoroutine<Pair<ImageBitmap, List<Offset>>?> { done ->
                 val snapshotter = MapSnapshotter(ctx, options)
-                done.invokeOnCancellation { snapshotter.cancel() }
+                // A timeout cancels from its own thread, and MapSnapshotter is only to be touched on the main thread.
+                done.invokeOnCancellation { android.os.Handler(android.os.Looper.getMainLooper()).post { snapshotter.cancel() } }
                 snapshotter.start({ s ->
                     val at = points.map { p -> s.pixelForLatLng(LatLng(p.first, p.second)).let { Offset(it.x / scale, it.y / scale) } }
                     done.resume(s.bitmap.asImageBitmap() to at)
@@ -260,20 +321,23 @@ internal suspend fun snapshot(ctx: Context, style: (named: Boolean) -> String, c
 
 // Settings › Map's preview: the map picked, a still picture of the streets around Dizengoff Center, drawn once for each
 // map, look and language and kept in the cache folder, so picking another shows it at once instead of loading a whole
-// live map each time (Noam, 27 Nov 2026). Kav's own map is read from the phone, or before it's downloaded from GitHub
-// for this spot alone, as the live preview was; the others from their providers, once.
+// live map each time (Noam, 27 Nov 2026). Kav's own map is read from the phone, or before it's downloaded from where
+// it's kept (MapPacks.tiles), as every map is then; the others from their providers, once.
 internal object MapPreviews {
     private val shots = mutableStateMapOf<String, ImageBitmap>()
 
     private fun file(ctx: Context, key: String) =
         File(File(ctx.cacheDir, "map-previews").apply { mkdirs() }, "${key.hashCode().toUInt()}.png")
 
+    // Already drawn in this run: shown from the preview's first frame.
+    fun ready(key: String): ImageBitmap? = shots[key]
+
     suspend fun get(ctx: Context, key: String, type: MapFile.Type, look: Look, rtl: Boolean, w: Int, h: Int, scale: Float): ImageBitmap? {
         shots[key]?.let { return it }
         val kept = withContext(Dispatchers.IO) { runCatching { BitmapFactory.decodeFile(file(ctx, key).path)?.asImageBitmap() }.getOrNull() }
         if (kept != null) return kept.also { shots[key] = it }
         uk.noammm.kav.data.GovMapTiles.mapLibre(ctx)
-        val map = MapFile.styleJson(ctx, type, look, MapFile.labels, preview = true) ?: return null
+        val map = MapFile.styleJson(ctx, type, look, MapFile.labels)
         val camera = CameraPosition.Builder().target(LatLng(32.0756, 34.7752)).zoom(15.3).build()
         val image = snapshot(ctx, { named -> RouteShots.labelled(map, rtl, named) }, camera, w, h, scale, wait = 20_000)?.first ?: return null
         withContext(Dispatchers.IO) {
@@ -284,7 +348,8 @@ internal object MapPreviews {
 }
 
 // The preview, as wide as it's given and height tall, in a card's corners, with the map's credit at its foot. The last
-// picture stays while the next is drawn, then fades into it.
+// picture stays while the next is drawn, then fades into it; the first comes in place of the loading as a map does
+// (MapReveal).
 @Composable
 internal fun MapPreview(height: Dp, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
@@ -297,11 +362,38 @@ internal fun MapPreview(height: Dp, modifier: Modifier = Modifier) {
         val w = maxWidth.value.roundToInt()
         val h = height.value.roundToInt()
         val key = "$type|$look|$labels|$rtl|${w}x$h|$density"
-        var shown by remember { mutableStateOf<ImageBitmap?>(null) }
-        LaunchedEffect(key) { MapPreviews.get(ctx, key, type, look, rtl, w, h, density)?.let { shown = it } }
-        Crossfade(shown, Modifier.fillMaxSize(), animationSpec = tween(250), label = "mapPreview") { image ->
+        var shown by remember { mutableStateOf(MapPreviews.ready(key)) }
+        // A picture that couldn't be drawn (its map unreachable) is tried again by itself while the preview shows, and
+        // says so in its place, as a live map does (MapNotLoading). Until the first picture, after a moment, Kav's
+        // loading track, as on a live map.
+        var failed by remember { mutableStateOf(false) }
+        var slow by remember { mutableStateOf(false) }
+        // Whether the picture is coming in place of the loading, and how far it has got (MapReveal).
+        var inPlace by remember { mutableStateOf(false) }
+        val going = remember { mutableFloatStateOf(0f) }
+        LaunchedEffect(Unit) { delay(250); slow = true }
+        LaunchedEffect(key) {
+            failed = false
+            var tries = 0
+            while (true) {
+                val image = MapPreviews.get(ctx, key, type, look, rtl, w, h, density)
+                if (image != null) {
+                    inPlace = (failed || shown == null) && (slow || failed); going.floatValue = 0f
+                    shown = image; failed = false
+                    if (inPlace) try { MapReveal.reveal { going.floatValue = it } } finally { inPlace = false }
+                    return@LaunchedEffect
+                }
+                failed = true
+                delay(MapArrival.pause(tries++))
+            }
+        }
+        val picture = if (failed) null else shown
+        if (inPlace && picture != null) Image(picture, contentDescription = null, contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize().graphicsLayer { alpha = MapReveal.map(going.floatValue) })
+        else Crossfade(picture, Modifier.fillMaxSize(), animationSpec = MapReveal.mapIn, label = "mapPreview") { image ->
             if (image != null) Image(image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         }
+        MapLoading(picture == null && (slow || failed) || inPlace, failed, Modifier.fillMaxSize()) { going.floatValue }
         val provider = MapFile.provider(type)
         Text(
             provider.credit, style = K.type.caption.copy(fontSize = 10.sp),

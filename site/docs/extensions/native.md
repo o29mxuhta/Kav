@@ -126,7 +126,7 @@ declares it too:
 | `kav.onTrip(...)` | `"api": 5` and a contribution `trips.follow` (the same) |
 | `kav.widget("next", ...)`, `kav.refreshWidget("next")` | `"api": 5`, a contribution `widget.provide` and the widget `{"id": "next", ...}` under `widgets` ([screens.md](/docs/extensions/screens#home-screen-widgets)) |
 | `kav.part("screen.overlay", "after", ...)` | `"api": 5` and a contribution `part.screen.overlay` ([below](#over-the-whole-screen)) |
-| `kav.capture(...)`, `kav.captureBehind(...)` | `"api": 5` and a contribution `screen.capture` (the same) |
+| `kav.capture(...)`, `kav.captureBehind(...)`, `kav.pieces()` | `"api": 5` and a contribution `screen.capture` (the same) |
 | `kav.settings()`, `kav.onSettings(...)` | `settings` ([screens.md](/docs/extensions/screens)) |
 | `kav.map()`, `kav.settingsScreen(...)`, notifications, location | nothing, but say so in `adds` so riders are told |
 
@@ -181,6 +181,7 @@ class Hello : KavExtension {
 | `pickFile(types, picked)` | API 5: Android's photo or file picker over Kav's screen; told the file chosen, or `null` (the same) |
 | `capture(captured)` | API 5: a picture of Kav's screen as it shows now and the boxes of its pieces, on the main thread ([below](#over-the-whole-screen)) |
 | `captureBehind(captured)` | API 5: the same, and with it the screen without its pieces (the same) |
+| `pieces()` | API 5: the boxes of Kav's screen's pieces as they are now, at once and without a picture, on the main thread; not in Kav 5.2.5 and older (the same) |
 | `card(on, card)` | a card on Kav's `"home"`, a line under each search result (`"results"`), a card on a trip's page (`"trip"`) or on a stop's board (`"stop"`) |
 | `screen(page, screen)` | a screen for one of your pages |
 | `home(screen)` | your Home body |
@@ -452,8 +453,8 @@ for the screen it was asked from, so `kavAction` on one of those works while tha
 | `trip.track` | `{"trip", "leg", "tripId", "line"}` | Live location on a ride's card follows its bus. `leg` is the ride's place in the trip's `legs`, `tripId` the bus Kav found for it. | `ui/TripDetail.kt:201` |
 | `nav.step` | `{"trip", "step", "current", "steps"}` | Shows one step of a trip under way: the step dots, their arrows and Current step. Steps count from zero. | `ui/Navigate.kt:406` |
 | `nav.board.select` | `{"trip", "leg", "option"}` | Picks which bus to take on a wait card. Option 0 is the planned bus. | `ui/Navigate.kt:409` |
-| `nav.replan` | `{"trip", "reason", "key"}` | New route from here, when the plan stopped working. | `ui/Navigate.kt:417` |
-| `nav.replan.keep` | `{"trip", "reason", "key"}` | Keeps the route and closes that warning. | `ui/Navigate.kt:418` |
+| `nav.replan` | `{"trip", "reason", "key", "arrive", "leaves", "next", "missed"}` | New route from here, when the plan stopped working. | `ui/Navigate.kt:451` |
+| `nav.replan.keep` | `{"trip", "reason", "key", "arrive", "leaves", "next", "missed"}` | Keeps the route and closes that warning. | `ui/Navigate.kt:452` |
 | `nav.plan` | `{"trip"}` | Shows the trip's plan over navigation. | `ui/TripDetail.kt:228` |
 | `nav.exit` | `{"trip"}` | Leaves navigation for Home, by its back button or Back. The trip goes on. | `ui/TripDetail.kt:138` |
 | `share.send` | `{"target": "copy" \| "more" \| <app package>, "name", "link"}` | A target in a trip's share sheet. `link` is `null` until Kav has made it. | `ui/ShareSheet.kt:583` |
@@ -477,6 +478,14 @@ while the planner results screen is in front. `search.open` opens the destinatio
 
 Kav's own `trip.track`, `nav.*`, `share.send`, `pay.history.clear` and `ticket.ravpass.open` act on the screen
 they were asked from, while it is open. A `nav.replan` reason is `cancelled`, `gone`, `late_change` or `off_route`.
+With it, the bus the warning is about and its times, in seconds since 1970, each `null` when there's none: `missed`,
+that bus as a leg of a route, the one the rider chose there (`trip` has the plan's own): the canceled one, the one
+that went by, or the one they can't get to in time; `leaves`, when it leaves; `arrive`, when the rider gets there as
+the warning says it (at a change, when the ride before it gets there, on board by the bus they're on and where they
+are on its road; on a walk they left, when the walk from where they are gets there); and `next`, the soonest bus of
+that stop's lines they can still take. `arrive` and `leaves` come with `late_change`, and with `off_route` when the
+rider left a walk; far off the route, all four are `null`. `nav.problem` and `nav.replan.keep` get the same. Kav
+5.2.5 and older give only `trip`, `reason` and `key`.
 Rav-Pass's pages for `pay.place.open` are `payment_methods`, `personal_profile`, `discount_profile`,
 `choose_account`, `extra_passengers`, `coupons`, `ravkav_topup` and `customer_service`. Kav's controls with no name
 here are reached with hooks ([below](#hooks-into-kav-itself)).
@@ -491,7 +500,7 @@ The ride `pay` is told, from a ride's own Pay button and the trip's notification
 ```
 
 `section` is `bus`, `train`, `lightrail` or `any`; `mode` the GTFS route type; `dep` in seconds. With an extension
-on `pay`, Kav's Pay buttons show without Rav-Pass, its permissions or the ticket reader (the trip notification's Pay,
+on `pay`, Kav's Pay buttons show without Rav-Pass, egg or Kav payments (the trip notification's Pay,
 the Pay tile and the reminder to make a train's exit ticket too), and Settings' Paying says "With &lt;your name>".
 
 ### Screen parts
@@ -562,12 +571,12 @@ when the part next shows.
 | `results.time.shift` | `{"firstDeparture"}` | The Earlier/Later row and the displayed time of the first departure. | `ui/DirectionsOnline.kt:808` |
 | `results.planners` | `{"source", "sources"}` | The current and available planner tabs, by key: `kav`, `own`, or an extension's `ext:<publisher>/<dataset>`. | `ui/DirectionsOnline.kt:841` |
 | `nav.header` | `{"trip"}` | Navigation's top bar: Back to Home, the time left, and Show trip plan. | `ui/Navigate.kt:440` |
-| `nav.problem` | `{"trip", "reason", "key"}` | The warning when the plan stopped working, with New route from here. | `ui/Navigate.kt:468` |
+| `nav.problem` | `{"trip", "reason", "key", "arrive", "leaves", "next", "missed"}` | The warning when the plan stopped working, with New route from here. | `ui/Navigate.kt:521` |
 | `nav.card` | `{"trip", "step", "current"}` | Each step's card under way. | `ui/Navigate.kt:520` |
 | `nav.wait.details` | `{"trip", "leg", "index", "option"}` | In a step's Wait for card, after how busy the line usually is, once for each line the rider can take there. `leg` is that line's ride, `index` its place in `trip.legs`, `option` the line's place among them (0 the planned one). Kav draws nothing here itself. Needs `"api": 5`: a Kav with API 4 has no such part, and `kav.part` throws there. | `ui/Navigate.kt:876` |
 | `nav.ride.details` | `{"trip", "leg", "index"}` | In a step's Ride card, after the line's row and above paying. `leg` is the ride the rider chose, `index` its place in `trip.legs`. Kav draws nothing here itself. Needs `"api": 5`: a Kav with API 4 has no such part, and `kav.part` throws there. | `ui/Navigate.kt:922` |
 | `nav.banner` | `{"trip", "step", "kind", "leg", "index", "shown"}` | Under navigation's row of step dots, as wide as the row. `step` is the step the trip is on (from zero) and `kind` its kind (as in [trip events](/docs/extensions/hooks#the-riders-trips-tripshistory-and-tripsfollow-api-5)); `leg` is that step's leg, for a wait or a ride the line the rider chose, and `index` its place in `trip.legs` (`null` and `-1` for a step with no leg of its own, as a walk, the start and the end); `shown` is the step whose card the rider swiped to (Kav 5.2). Made again as the trip moves on to another step, the rider picks another line or swipes to another card. Kav draws nothing here itself: each view sits on a glass card as wide as the row of dots, since it's over the map, and with no view navigation looks as it always did. Needs `"api": 5`: a Kav with API 4 has no such part, and `kav.part` throws there. | `ui/Navigate.kt:464` |
-| `ride.pay` | `{"trip", "leg", "index"}` | The pay row of a ride's card, on a trip's page, in navigation's cards and on Home's current trip card: "Pay for this ride" (or a station's) and what to do, under which Kav shows the ride's ticket instead once it has one (and then no part). `leg` is the ride, `index` its place in `trip.legs`. Replaced, your view sits in Kav's own rounded row and is all of it, so its taps are yours. Kav 5.1 and older have no such part, and `kav.part` throws there. | `ui/RavPass.kt:337` |
+| `ride.pay` | `{"trip", "leg", "index"}` | The pay row of a ride's card, on a trip's page, in navigation's cards and on Home's current trip card: "Pay for this ride" (or a station's) and what to do, under which Kav shows the ride's ticket instead once it has one (and then no part). `leg` is the ride, `index` its place in `trip.legs`. Replaced, your view sits in Kav's own rounded row and is all of it, so its taps are yours. On navigation's ride card a bus ride's own row is a pay button beside its line instead: your views before and after it sit under the line, in that rounded row, and a replacement takes the button's place too. Kav 5.1 and older have no such part, and `kav.part` throws there. | `ui/RavPass.kt:337` |
 | `share.targets` | `{"link"}` | The share sheet's row of targets. | `ui/ShareSheet.kt:588` |
 | `ticket.codes` | `ticket.header`'s, with `"code"` and `"codes"` | The ticket's codes and the line under them. `code` is the one shown, from zero. | `ui/TicketCard.kt:311` |
 | `pay.setup` | `{"page": "get" \| "allow" \| "reader" \| "done"}` | The paying setup popup's page. | `ui/PaySetup.kt:137` |
@@ -617,11 +626,13 @@ while you ask, for Kav's screen alone), and its pieces as JSON text:
 Each box is in the picture's pixels, which are your overlay view's. `kind` is `button` (it takes a tap, a long press
 or a toggle; what it holds is part of it), `field` (text can be typed in it), `card` (a surface that draws its own
 background, like a card, the tab bar or a sheet; what it holds is part of it, so no empty background is left behind),
-`text` or `image`, in the order the screen has them, at most 300. A piece smaller than 4 px isn't given, nor a button
-or field taking more than half of the screen, or a card more than nine tenths of it (those are looked into for their
-own pieces), nor one all covered by what is drawn over it, like a page open over another. The picture
-is `null` and the pieces `[]` when Kav isn't in front or the picture couldn't be taken. The picture is yours:
-`recycle()` it when you're done.
+`text` or `image`, in the order the screen has them, at most 300. A box cut off by what holds the piece (a list's edge
+it slides past, under a title) or by the screen's edge says where in `cut`, a list of its sides (`"cut": ["top"]`): the
+box's edge there is no edge anyone sees. A whole box has no `cut`, and Kav 5.2.5 and older never give one. A piece
+smaller than 4 px isn't given, nor a button or field taking more than half of the screen, or a card more than nine
+tenths of it (those are looked into for their own pieces), nor one all covered by what is drawn over it, like a page
+open over another. The picture is `null` and the pieces `[]` when Kav isn't in front or the picture couldn't be taken.
+The picture is yours: `recycle()` it when you're done.
 
 What you are never given: a piece's text, description or value, and what is typed. Each field's inside is painted
 over in its own color in the picture, so a search, a name or a password typed in Kav isn't in it. Everything else
@@ -652,6 +663,18 @@ Kav's screen you hide; draw nothing and take no touch when you're done.
 kav.part("screen.overlay", "after", (context, about) -> overlay = new MyOverlay(context));
 // Later, on a shake:
 kav.captureBehind((picture, behind, pieces) -> { if (picture != null) overlay.start(picture, behind, new JSONArray(pieces)); });
+```
+
+`kav.pieces()` gives the pieces as `capture` does, at once and without a picture, as JSON text. Taking no picture, it
+costs little enough to ask on each frame your view draws while Kav's screen moves, so what you draw on a piece moves
+with it. Ask it in your view's `onDraw`: Kav has laid its screen out for that frame by then, so the boxes are where
+Kav draws them in the same frame. Only on the main thread; `"[]"` when Kav isn't in front. Ask `capture` when you need
+the picture too, and not on every frame: it copies the whole screen. Kav 5.2.5 and older don't have `pieces()`; there
+the call throws `NoSuchMethodError` or `AbstractMethodError`, so catch `LinkageError` and use `capture` instead:
+
+```java
+String pieces;
+try { pieces = kav.pieces(); } catch (LinkageError older) { pieces = null; /* ask kav.capture(...) now and then */ }
 ```
 
 ### The trip notification's buttons
@@ -686,8 +709,8 @@ kav.addTicket(new JSONObject()
     .toString());
 ```
 
-The ticket goes into Kav's own tickets, as one Kav read from Rav-Pass does: on Home's pay card, on its ride, as the
-live ticket notification, in Settings › Paying › Ride history and Home's "This month". From any thread. `key` is
+The ticket goes into Kav's own tickets, as one Kav payments read from Rav-Pass or egg does: on Home's pay card, on
+its ride, as the live ticket notification, in Settings › Paying › Ride history and Home's "This month". From any thread. `key` is
 your own id for it; Kav keeps it as `"ext:<your id()>:<key>"`, the key `ticket.open` names, and the same key again
 updates it. `kind` is `BUS`, `TRAIN` or `LIGHT_RAIL`; a train ticket with `needsExit` is an entrance, which the next
 bus's Pay asks about. Times are in milliseconds; `price` in agorot. Each code is a passenger's QR code, drawn by

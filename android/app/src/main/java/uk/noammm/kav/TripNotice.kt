@@ -35,6 +35,8 @@ import uk.noammm.kav.ui.drawModeMark
 import uk.noammm.kav.ui.drawWalker
 import uk.noammm.kav.ui.isFresh
 import uk.noammm.kav.ui.legMode
+import uk.noammm.kav.ui.earlyLabel
+import uk.noammm.kav.ui.lateLabel
 import uk.noammm.kav.ui.nextTurn
 import uk.noammm.kav.ui.turnText
 import uk.noammm.kav.ui.walkTo
@@ -75,6 +77,11 @@ internal data class TripNotice(
     val due: Transit.Departure? = null,
     // The rides' stops on the picture-in-picture's bar, where each is and its colour: grey once passed, like the road behind.
     val stops: List<Pair<Int, Int>> = emptyList(),
+    // Shorter ways to write arrive, for when its words don't fit where Android puts them (arrivalLine): on a 12-hour
+    // clock the words without AM or PM, then an arrow before the time (arriveTime). Never the time alone: after the
+    // title's dot a bare time reads as when the notification came.
+    val arriveShort: List<String> = emptyList(),
+    val arriveTime: String = "",
 ) {
     val max get() = parts.sumOf { it.first }
 }
@@ -229,16 +236,20 @@ internal fun tripNotice(journey: ActiveJourney, current: Int, fix: Fix?, now: Lo
             val glyph = Glyph(legMode(ride, r))
             if (dep.status == 3) Say(
                 T("${lineName(ride)} is canceled", "${lineName(ride)} מבוטל"),
-                T("Tap for a new route from here.", "הקישו למסלול חדש מכאן."),
+                // As the app's card says it: with a later bus there known, the route is updated.
+                (uk.noammm.kav.ui.replanAlert(journey, index, fix, now)?.text ?: T("Tap for a new route from here", "הקישו למסלול חדש מכאן")) + ".",
                 T("Canceled", "בוטל"), glyph, colourOf(ride),
             ) else {
                 val mins = minsLeft(dep.timeUtc - now)
                 val leaves = whenLabel(dep.timeUtc, now)
+                // Another train of the line than the plan's can leave from another platform: its own, when known.
+                val platform = if (dep.tripId == ride.tripId || !r.isTrain(ride)) r.platform(ride, wait)
+                    else r.live[Transit.ArrivalKey(ride.fromStop, dep.tripId)]?.platform?.ifBlank { null } ?: dep.platform
                 Say(
                     "${lineName(ride)} · $leaves",
                     listOfNotNull(
                         r.stopName(ride.fromStop)?.takeIf { it.isNotBlank() },
-                        r.platform(ride, wait).takeIf { it.isNotBlank() }?.let { T("Platform $it", "רציף $it") },
+                        platform.takeIf { it.isNotBlank() }?.let { T("Platform $it", "רציף $it") },
                         if (dep.live && r.live[Transit.ArrivalKey(ride.fromStop, dep.tripId)] != null) T("Live", "בזמן אמת") else T("Scheduled", "מתוזמן"),
                     ).joinToString(" · "),
                     if (mins == 0L) T("now", "עכשיו") else T("$mins min", "$mins דק׳"),
@@ -260,15 +271,26 @@ internal fun tripNotice(journey: ActiveJourney, current: Int, fix: Fix?, now: Lo
             // trip screen says it: the same stop times the minutes come from.
             val times = rideTimes(ride, r, riderTrip(ride, r, live, now), emptyMap(), live, now)
             val isLive = times.lastOrNull()?.live == true
-            val timed = if (isLive) T("● Live", "● בזמן אמת") else T("Scheduled", "מתוזמן")
-            // Stops left up to and with the one you get off at, and how far the bus is from its timetable there.
-            val stopsLeft = times.count { it.utc > now }
-            val stopsText = if (stopsLeft <= 0) togo else if (stopsLeft == 1) T("1 stop left", "עוד תחנה אחת") else T("$stopsLeft stops left", "עוד $stopsLeft תחנות")
-            val offMin = times.lastOrNull()?.takeIf { isLive && ride.arr > 0 }?.let { (it.utc - ride.arr) / 60 } ?: 0L
-            val delay = when {
-                offMin >= 1 -> T("$offMin min late", "מאחר $offMin דק׳")
-                offMin <= -1 -> T("${-offMin} min early", "מקדים ${-offMin} דק׳")
-                else -> ""
+            // Stops left up to and with the one you get off at, counted as the ride's card counts them down ("Get off in 3
+            // stops"): by where the bus is, not by the clock, which a late bus with no live times would run ahead of. Not
+            // yet known (before the first stop is passed), the distance.
+            val passed = stopsProgress(ride, r.stops, busOn(ride, r, riderTrip(ride, r, live, now)), live, now)
+            val stopsLeft = ride.stops.size - passed.toInt()
+            val stopsText = when {
+                passed < 1f -> togo
+                stopsLeft <= 1 -> T("1 stop left", "עוד תחנה אחת")
+                else -> T("$stopsLeft stops left", "עוד $stopsLeft תחנות")
+            }
+            // How late or early the bus the rider is on runs against its own timetable, by its live time at the stop
+            // nearest theirs that has one (bus). Not against the plan's time: the rider may be on another bus of the line
+            // than the plan's, an earlier one running late. A delay already says the time is live, so it takes the live
+            // word's place.
+            val offMin = bus?.takeIf { it.staticUtc > 0 }?.let { ((it.rtUtc - it.staticUtc) / 60).toInt() } ?: 0
+            val timed = when {
+                !isLive -> T("Scheduled", "מתוזמן")
+                offMin >= 1 -> lateLabel(offMin)
+                offMin <= -1 -> earlyLabel(-offMin)
+                else -> T("Live", "בזמן אמת")
             }
             Say(
                 "$soon · ${place(ride.toStop)}",
@@ -297,10 +319,25 @@ internal fun tripNotice(journey: ActiveJourney, current: Int, fix: Fix?, now: Lo
         }
     }
     val arrive = journeyArrival(journey, steps, index, live, now)
+    val twelve = uk.noammm.kav.ui.Shown.twelveHour
+    val bare = if (!twelve) time(arrive)
+        else java.text.SimpleDateFormat("h:mm", java.util.Locale.US).apply { timeZone = hm.timeZone }.format(Date(arrive * 1000))
     return TripNotice(
         say.title, say.text, T("Arrive ${time(arrive)}", "הגעה ב-${time(arrive)}") + if (say.delay.isEmpty()) "" else " · ${say.delay}",
         say.chip, parts, progress, say.glyph, say.tint, dueText = say.dueText, due = say.due, stops = stops,
+        arriveShort = if (twelve) listOf(T("Arrive $bare", "הגעה ב-$bare")) else emptyList(), arriveTime = bare,
     )
+}
+
+// The arrival line the notification shows (its sub text). Collapsed to one row, beside the title, Android gives that text
+// 72 dp at most and cuts what doesn't fit, before it shortens the title: so the longest of the notice's ways to write it
+// that fits there whole, measured by width, and the arrow form if none does (Android may cut it; expanded it is whole).
+// The arrow is the one Kav's route cards put between leaving and arriving, pointing the way the row reads: rtlRow when
+// Android lays the row out right to left (the phone's own language, not Kav's). An arrow isn't mirrored by the bidi rules,
+// so "→" in a right-to-left row would point back at the title.
+internal fun arrivalLine(n: TripNotice, width: (String) -> Float, room: Float, rtlRow: Boolean = false): String {
+    val arrow = (if (rtlRow) "← " else "→ ") + n.arriveTime
+    return (listOf(n.arrive) + n.arriveShort).firstOrNull { width(it) <= room } ?: arrow
 }
 
 private val icons = HashMap<List<Any>, Bitmap>()

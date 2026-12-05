@@ -1,7 +1,5 @@
 package uk.noammm.kav.ui
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -25,6 +23,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material3.Icon
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -51,7 +61,6 @@ import uk.noammm.kav.ext.RefTable
 import uk.noammm.kav.data.KavLive
 import uk.noammm.kav.data.Transit
 import uk.noammm.kav.KavModel
-import uk.noammm.kav.LOCATION_PERMISSIONS
 import uk.noammm.kav.data.Net
 import uk.noammm.kav.data.Schedules
 import uk.noammm.kav.data.TrainName
@@ -67,8 +76,11 @@ import uk.noammm.kav.requestLocationOnce
 
 @Composable
 fun StationsScreen(model: KavModel) {
-    WithTimetable(model) { net -> StationsBody(model, net) }
+    WithTimetable(model, { StopsHeader() }) { net -> StationsBody(model, net) }
 }
+
+@Composable
+private fun StopsHeader() = KavPart("stops.header", Unit, { org.json.JSONObject() }) { ScreenHeader(T("Stops", "תחנות")) }
 
 @Composable
 private fun StationsBody(model: KavModel, net: Net) {
@@ -136,9 +148,7 @@ private fun StationList(model: KavModel, net: Net, list: StationListState) {
     val ctx = LocalContext.current
     var q by model::stopQuery
     var locating by remember { mutableStateOf(false) }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
-        if (granted.values.any { it }) { locating = true; requestLocationOnce(ctx, onFail = { locating = false }) { model.locate(it.first, it.second); locating = false } }
-    }
+    val ask = rememberLocationTap({ locating = true; requestLocationOnce(ctx, onFail = { locating = false }) { model.locate(it.first, it.second); locating = false } })
     var onMap by remember { mutableStateOf(false) }
     val under by underSearch(onMap)
 
@@ -146,33 +156,27 @@ private fun StationList(model: KavModel, net: Net, list: StationListState) {
     val yours = remember(net, model.savedStops, model.lineAlerts) {
         (model.savedStops + model.lineAlerts.map { it.stop }).distinct().map { net.stopOfKey(it) }.filter { it >= 0 }
     }
-    // The saved stops in the rider's own order, which they can change by dragging a row (by its handle, or by holding
-    // the row): a stop moves among Kav's, and an extension's stop keeps its place in the saved list. The order is saved
-    // when the row is let go.
+    // The saved stops in the rider's own order, which they can change by dragging a row's handle (or by TalkBack's Move
+    // up and Move down) while arranging. Only Kav's saved stops move; a stop with only a line alert stays after them, and
+    // an extension's stop keeps its place in the saved list.
     var arranging by remember { mutableStateOf(false) }
-    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    BackHandler(arranging) { arranging = false }
     val ownSaved = remember(net, model.savedStops) { model.savedStops.filter { net.stopOfKey(it) >= 0 } }
-    var order by remember { mutableStateOf<List<String>?>(null) }
-    var held by remember { mutableStateOf<String?>(null) }
-    var byHandle by remember { mutableStateOf(false) }
-    var dy by remember { mutableFloatStateOf(0f) }
-    var rowPx by remember { mutableFloatStateOf(1f) }
-    LaunchedEffect(ownSaved) { if (held == null) order = null }
-    fun dragSaved(amount: Float) {
-        dy += amount
-        val k = held ?: return
-        val cur = (order ?: ownSaved).toMutableList()
-        val at = cur.indexOf(k)
-        if (at < 0) return
-        if (dy > rowPx / 2 && at < cur.lastIndex) { cur.add(at + 1, cur.removeAt(at)); order = cur; dy -= rowPx }
-        else if (dy < -rowPx / 2 && at > 0) { cur.add(at - 1, cur.removeAt(at)); order = cur; dy += rowPx }
+    fun saveOrder(order: List<String>) {
+        val next = order.iterator()
+        model.saveStops(ctx, model.savedStops.map { if (net.stopOfKey(it) >= 0 && next.hasNext()) next.next() else it })
     }
-    fun dropSaved() {
-        val next = order
-        held = null; dy = 0f; byHandle = false
-        if (next == null || next == ownSaved) { order = null; return }
-        val it = next.iterator()
-        model.saveStops(ctx, model.savedStops.map { k -> if (k in ownSaved && it.hasNext()) it.next() else k })
+    // While a row is held: the order as it is under the finger, saved when it is let go. A drag's handler lives as long
+    // as its row, so it reads the saved order as it is now (latest).
+    var sorting by remember { mutableStateOf<List<String>?>(null) }
+    val latest by rememberUpdatedState(ownSaved)
+    var held by remember { mutableStateOf<String?>(null) }
+    var dragY by remember { mutableFloatStateOf(0f) }
+    val heights = remember { mutableMapOf<String, Int>() }
+    val sorted = sorting ?: ownSaved
+    val arranged = remember(sorted, yours) {
+        val own = sorted.map { it to net.stopOfKey(it) }
+        own + yours.filter { s -> own.none { it.second == s } }.map { null to it }
     }
     // Extensions' saved stops, after Kav's, their providers' stop lists asked off the main thread (known then counts up).
     val yoursExt = remember(model.savedStops) { model.savedStops.mapNotNull { Extensions.savedHandle(it) } }
@@ -251,7 +255,7 @@ private fun StationList(model: KavModel, net: Net, list: StationListState) {
     // Nearby, a stop's town is named only where it isn't the nearest town's.
     val homeTown = near.firstNotNullOfOrNull { if (RefTable.isHandle(it.first)) null else net.cityName(it.first).ifBlank { null } }
     Column(Modifier.fillMaxSize().graphicsLayer { alpha = under }) {
-        KavPart("stops.header", Unit, { org.json.JSONObject() }) { ScreenHeader(T("Stops", "תחנות")) }
+        StopsHeader()
         Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(
             start = K.gap4, end = K.gap4, bottom = LocalBottomBarInset.current + K.gap4,
@@ -284,58 +288,68 @@ private fun StationList(model: KavModel, net: Net, list: StationListState) {
                             action = if (ownSaved.size > 1) (if (arranging) T("Done", "סיום") else T("Reorder", "סידור")) else null,
                             onAction = { arranging = !arranging })
                     }
-                    if (arranging) {
-                        val shown = order ?: ownSaved
-                        itemsIndexed(shown, key = { _, k -> "arrange-$k" }) { i, k ->
-                            val stop = net.stopOfKey(k)
-                            val lifted = held == k
-                            val lift by androidx.compose.animation.core.animateFloatAsState(
-                                if (lifted) 1f else 0f, androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 600f), label = "lift",
-                            )
-                            Box(
-                                (if (lifted) Modifier else listMotion(quick = true))
-                                    .zIndex(if (lifted) 1f else lift)
-                                    .graphicsLayer {
-                                        translationY = if (lifted) dy else 0f
-                                        scaleX = 1f + .03f * lift; scaleY = 1f + .03f * lift
-                                        shadowElevation = 8f * lift
-                                    }
-                                    .onSizeChanged { rowPx = it.height.toFloat().coerceAtLeast(1f) }
-                                    .pointerInput(k) {
-                                        detectDragGesturesAfterLongPress(
-                                            onDragStart = {
-                                                held = k; dy = 0f
-                                                haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                            },
-                                            onDragEnd = { if (!byHandle) dropSaved() },
-                                            onDragCancel = { if (!byHandle) dropSaved() },
-                                        ) { change, amount -> change.consume(); dragSaved(amount.y) }
-                                    },
-                            ) {
-                                ListRow(
-                                    net.stopName(stop), Modifier.groupItem(i == 0, i == shown.lastIndex, inset = RowInset),
-                                    subtitle = stopDetail(net, stop, true).ifBlank { null },
-                                    leading = { StationThumb(net, stop) },
-                                    trailing = {
-                                        Box(
-                                            Modifier.size(48.dp).pointerInput(k) {
-                                                detectVerticalDragGestures(
-                                                    onDragStart = { byHandle = true; held = k; dy = 0f },
-                                                    onDragEnd = { dropSaved() },
-                                                    onDragCancel = { dropSaved() },
-                                                ) { change, amount -> change.consume(); dragSaved(amount) }
-                                            }.semantics { contentDescription = T("Drag to reorder", "גררו לשינוי הסדר") },
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            androidx.compose.material3.Icon(
-                                                androidx.compose.material.icons.Icons.Rounded.DragHandle, contentDescription = null,
-                                                tint = K.textTertiary, modifier = Modifier.size(22.dp),
-                                            )
+                    if (arranging) itemsIndexed(arranged, key = { _, (_, s) -> "arrange-$s" }) { i, (k, s) ->
+                        val lifted = k != null && held == k
+                        val lift by animateFloatAsState(if (lifted) 1f else 0f, spring(dampingRatio = 1f, stiffness = 600f), label = "lift")
+                        val name = net.stopName(s)
+                        val at = sorted.indexOf(k)
+                        Box(listMotion(quick = true, glide = !lifted)
+                            .onSizeChanged { if (k != null) heights[k] = it.height }
+                            .zIndex(if (lifted) 1f else lift)
+                            .graphicsLayer {
+                                translationY = if (lifted) dragY else 0f
+                                scaleX = 1f + .04f * lift; scaleY = 1f + .04f * lift
+                                shadowElevation = 8f * lift
+                            }) {
+                            ListRow(
+                                name, Modifier.groupItem(i == 0, i == arranged.lastIndex, inset = RowInset)
+                                    .background(K.surfaceRaised.copy(alpha = lift)),
+                                subtitle = stopDetail(net, s, true).ifBlank { null },
+                                leading = { StationThumb(net, s) },
+                                trailing = if (k == null) null else ({
+                                    Box(Modifier.size(48.dp).semantics {
+                                        contentDescription = T("Reorder $name", "שינוי הסדר של $name")
+                                        customActions = buildList {
+                                            if (at > 0) add(CustomAccessibilityAction(T("Move up", "הזזה למעלה")) {
+                                                saveOrder(sorted.toMutableList().apply { add(at - 1, removeAt(at)) }); true
+                                            })
+                                            if (at in 0 until sorted.lastIndex) add(CustomAccessibilityAction(T("Move down", "הזזה למטה")) {
+                                                saveOrder(sorted.toMutableList().apply { add(at + 1, removeAt(at)) }); true
+                                            })
                                         }
-                                    },
-                                    chevron = false,
-                                )
-                            }
+                                    }.pointerInput(k) {
+                                        fun drop() {
+                                            sorting?.let { if (it != latest) saveOrder(it) }
+                                            sorting = null; held = null; dragY = 0f
+                                        }
+                                        try { detectVerticalDragGestures(
+                                            onDragStart = { sorting = latest; held = k; dragY = 0f },
+                                            onDragEnd = { drop() },
+                                            onDragCancel = { drop() },
+                                            onVerticalDrag = { change, by ->
+                                                change.consume(); dragY += by
+                                                // It takes a neighbor's place once it has passed half of it.
+                                                val next = (sorting ?: return@detectVerticalDragGestures).toMutableList()
+                                                var to = next.indexOf(k)
+                                                while (to < next.lastIndex && dragY > (heights[next[to + 1]] ?: 1) / 2f) {
+                                                    dragY -= heights[next[to + 1]] ?: 1
+                                                    next.add(to + 1, next.removeAt(to)); to++
+                                                }
+                                                while (to > 0 && dragY < -(heights[next[to - 1]] ?: 1) / 2f) {
+                                                    dragY += heights[next[to - 1]] ?: 1
+                                                    next.add(to - 1, next.removeAt(to)); to--
+                                                }
+                                                if (next != sorting) sorting = next
+                                            },
+                                        ) } finally { if (held == k) drop() }
+                                    }, contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Rounded.DragHandle, contentDescription = null, tint = K.textTertiary, modifier = Modifier.size(20.dp))
+                                    }
+                                }),
+                                chevron = false,
+                                // Beside the handle a stop's long name takes a second line rather than being cut.
+                                titleMaxLines = 2,
+                            )
                         }
                     }
                     else itemsIndexed(yours, key = { _, s -> "saved-$s" }) { i, s ->
@@ -366,7 +380,7 @@ private fun StationList(model: KavModel, net: Net, list: StationListState) {
                                         locating = true
                                         requestLocationOnce(ctx, onFail = { locating = false }) { model.locate(it.first, it.second); locating = false }
                                     } else {
-                                        ask.launch(LOCATION_PERMISSIONS)
+                                        ask()
                                     }
                                 },
                             )
@@ -525,7 +539,7 @@ private fun DepartureBoard(model: KavModel, net: Net, stop: Int, onBack: () -> U
             if (said != null) NoteCard(said, Modifier.padding(horizontal = K.gap4, vertical = K.gap2))
         }
         val clock = rememberClockSec()
-        val lines = remember(rows, trains, T.lang, clock) { rows.map { boardLine(net, it, live, trains, shownAt, clock, shared = asking) } }
+        val lines = remember(rows, trains, T.lang, clock) { rows.map { boardLine(net, stop, it, live, trains, shownAt, clock, shared = asking) } }
         // The midnight the rows' times count from, for what their parts are told.
         val shownDay = day
         val base = if (shownDay?.departures != null) shownDay.midnight else System.currentTimeMillis() / 1000 - secOfDay(System.currentTimeMillis())
@@ -688,7 +702,7 @@ private fun ExtStopBoard(model: KavModel, net: Net, stop: Int, onBack: () -> Uni
             is Outcome.Unavailable -> if (ns != null && !Extensions.registered(ns, uk.noammm.kav.ext.Capabilities.BOARD))
                 T("The extension that gives this stop's times is off or not installed.", "התוסף שנותן את הזמנים של התחנה הזו כבוי או לא מותקן.")
                 else T("\u2068$name\u2069 isn't answering right now.", "\u2068$name\u2069 לא עונה כרגע.")
-            is Outcome.Malformed -> T("\u2068$name\u2069 gave times Kav couldn't read.", "\u2068$name\u2069 נתן זמנים ש-Kav לא הצליחה לקרוא.")
+            is Outcome.Malformed -> T("\u2068$name\u2069 gave times Kav couldn't read.", "\u2068$name\u2069 נתן זמנים שKav לא הצליחה לקרוא.")
             else -> T("\u2068$name\u2069 couldn't give its times right now.", "\u2068$name\u2069 לא הצליח לתת את הזמנים שלו כרגע.")
         }
         if (note != null) NoteCard(note, Modifier.padding(horizontal = K.gap4, vertical = K.gap2))
@@ -732,9 +746,9 @@ private fun BoardSkeletonRow(modifier: Modifier) {
     }
 }
 
-// A board row as it's shown, worked out before it's drawn so every row can share one width per column. own (a live bus
-// or train the timetable has no trip for, as Kav's server names it) opens no line. note: why a train isn't coming.
-// line: the provider's line a provider's departure opens.
+// A board row as it's shown, worked out before it's drawn so every row can share one width per column. opens: whether a
+// tap opens its line, which one of a live bus or train the timetable has no trip for does only when the stop has a line
+// of its number (ownRoute). note: why a train isn't coming. line: the provider's line a provider's departure opens.
 private class BoardLine(
     val route: Int, val label: String?, val type: Int, val agency: Int, val to: String, val platform: String,
     val time: String, val live: Transit.Departure?, val note: String?, val cancelled: Boolean, val tomorrow: Boolean,
@@ -764,7 +778,7 @@ internal fun countdown(shown: Int, shownAt: Int, clock: Int): String? {
 
 // shared: rows of the week standing in for a provider's are keyed as the provider's are, by line and time, so the same
 // departure keeps its row when the provider's day comes.
-private fun boardLine(net: Net, row: BoardRow, live: List<LiveAt>, trains: TrainsToday, t0: Int, clock: Int, shared: Boolean = false): BoardLine {
+private fun boardLine(net: Net, stop: Int, row: BoardRow, live: List<LiveAt>, trains: TrainsToday, t0: Int, clock: Int, shared: Boolean = false): BoardLine {
     val (c, dep, shown, own) = row
     val soon = countdown(shown, t0, clock)
     val time = soon ?: hhmm(shown)
@@ -776,11 +790,16 @@ private fun boardLine(net: Net, row: BoardRow, live: List<LiveAt>, trains: Train
             at?.dep, null, false, tomorrow, opens = true, key = "dep:${d.number}:${row.dep}", line = d.line,
         )
     }
-    // Beside a provider's departures, also a live bus on the week's trip that none of them is.
-    if (own != null) return BoardLine(
-        -1, own.number, own.type, own.agency, net.shown(own.to ?: own.trip.takeIf { it >= 0 }?.let { net.name[net.tripLast(it)] }.orEmpty()),
-        own.platform, time, own.dep, null, false, tomorrow, opens = ownRoute(net, own.number, own.type) >= 0, key = "own:${own.number}:${own.dep.tripId}:${own.static}",
-    )
+    // Beside a provider's departures, also a live bus on the week's trip that none of them is. It opens its line, the
+    // provider's of its number where there is one, else the week's.
+    if (own != null) {
+        val route = if (row.line == null) ownRoute(net, stop, own) else -1
+        return BoardLine(
+            route, own.number, own.type, own.agency, net.shown(own.to ?: own.trip.takeIf { it >= 0 }?.let { net.name[net.tripLast(it)] }.orEmpty()),
+            own.platform, time, own.dep, null, false, tomorrow, opens = route >= 0 || row.line != null,
+            key = "own:${own.number}:${own.dep.tripId}:${own.static}", line = row.line,
+        )
+    }
     val t = net.tripOf(c)
     val route = net.tripRoute[t]
     val at = live.at(net, t, dep)
@@ -797,8 +816,8 @@ private fun boardLine(net: Net, row: BoardRow, live: List<LiveAt>, trains: Train
     )
 }
 
-// Whether the stop has lines or train ends to alert for: linesAt or endsAt not empty, told at the first departure that
-// has one rather than by listing the week's.
+// Whether the stop has lines or train stations to alert for: linesAt or stationsAfter not empty, told at the first
+// departure that has one rather than by listing the week's.
 private fun alertable(net: Net, stop: Int): Boolean {
     for (i in net.dStart[stop] until net.dStart[stop + 1]) {
         val t = net.tripOf(net.dConn[i])
@@ -974,11 +993,28 @@ private fun ownRoute(net: Net, number: String, type: Int): Int {
 }
 
 // A row of a stop's board: the timetable's stop time c, its own time and the time shown, the live one where there is
-// one; or (own) a live bus or train the timetable has no trip for, c -1, at its live time; or (sched) a departure from
-// the timetable's provider, c -1, with the live time of the bus it is (liveAt).
+// one; or (own) a live bus or train the timetable has no trip for, c -1, at its live time, and beside a provider's
+// departures the provider's line of its number (line); or (sched) a departure from the timetable's provider, c -1, with
+// the live time of the bus it is (liveAt).
 private data class BoardRow(
     val c: Int, val dep: Int, val shown: Int, val own: LiveAt? = null, val sched: Schedules.Departure? = null, val liveAt: LiveAt? = null,
+    val line: Schedules.Line? = null,
 )
+
+// The week's route a live bus on a row of its own is on, for the row to open: its trip's where it has one, else the
+// stop's route of its number, the one ending where the bus goes first; -1 when the stop has no line of that number.
+internal fun ownRoute(net: Net, stop: Int, at: LiveAt): Int {
+    if (at.trip >= 0) return net.tripRoute[at.trip]
+    var found = -1
+    for (i in net.dStart[stop] until net.dStart[stop + 1]) {
+        val t = net.tripOf(net.dConn[i])
+        val route = net.tripRoute[t]
+        if (at.number.isEmpty() || net.rShort[route] != at.number) continue
+        if (net.name[net.tripLast(t)] == at.to) return route
+        if (found < 0) found = route
+    }
+    return found
+}
 
 // A stop's next departures from t0 (seconds of the day), soonest first by the time shown. From half an hour back: a
 // late bus or train is still to come after its timetabled time.
@@ -1005,7 +1041,7 @@ internal suspend fun boardJson(
     val day = if (Schedules.boards && code > 0) scheduleDay(ctx, code) else null
     val rows = day?.departures?.let { scheduleRows(it, day.midnight, t0, live, limit) } ?: boardRows(net, stop, t0, live, limit)
     val base = if (day?.departures != null) day.midnight else midnight
-    return org.json.JSONArray(rows.map { row -> departureJson(net, boardLine(net, row, live, trains, t0, t0, shared = day?.departures != null), row, base) })
+    return org.json.JSONArray(rows.map { row -> departureJson(net, boardLine(net, stop, row, live, trains, t0, t0, shared = day?.departures != null), row, base) })
 }
 
 // A departure as an extension is told it: its line, where it goes, its mode and platform, its timetable time and live
@@ -1087,7 +1123,7 @@ private fun scheduleRows(deps: List<Schedules.Departure>, midnight: Long, t0: In
         val at = live.firstOrNull { it !in used && it.number == d.number && kotlin.math.abs(it.static - dep) <= 120 }?.also { used.add(it) }
         BoardRow(-1, dep, at?.rt ?: dep, sched = d, liveAt = at)
     }
-    return (rows + live.filter { it !in used }.map { BoardRow(-1, it.rt, it.rt, it) })
+    return (rows + live.filter { it !in used }.map { at -> BoardRow(-1, at.rt, at.rt, at, line = deps.firstOrNull { it.number == at.number }?.line) })
         .filter { it.shown >= t0 }.sortedBy { it.shown }.take(limit)
 }
 

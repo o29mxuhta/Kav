@@ -69,6 +69,9 @@ import uk.noammm.kav.data.StopNames
 import uk.noammm.kav.data.TripShare
 import uk.noammm.kav.data.Updates
 import androidx.compose.material.icons.rounded.Apartment
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import uk.noammm.kav.data.RideAlerts
@@ -87,6 +90,9 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.spring
 import androidx.compose.ui.input.pointer.pointerInput
+
+// The open page's scroll: Extensions keeps a place on it for each of its steps (ExtensionsMain).
+internal val LocalSettingsScroll = staticCompositionLocalOf<androidx.compose.foundation.ScrollState?> { null }
 
 @Composable
 fun SettingsScreen(model: KavModel, active: Boolean = true, onClose: () -> Unit) {
@@ -222,7 +228,7 @@ fun SettingsScreen(model: KavModel, active: Boolean = true, onClose: () -> Unit)
         }
         // With the page's other sections: its header on their line, its list on a card as theirs are.
         Column(Modifier.fillMaxWidth().padding(horizontal = K.gap3)) {
-            Sub(T("Not in Kav", "מה שאין ב-Kav"))
+            Sub(T("Not in Kav", "מה שאין בKav"))
             Column(Modifier.fillMaxWidth().panel(K.rCard).padding(vertical = K.gap2)) {
                 Absent(T("No account", "אין חשבון"))
                 Absent(T("No ads", "אין פרסומות"))
@@ -245,7 +251,9 @@ fun SettingsScreen(model: KavModel, active: Boolean = true, onClose: () -> Unit)
     ) { shown ->
         VeilMaps()
         val open = parts.firstOrNull { it.id == shown }
-        Column(Modifier.fillMaxSize().background(K.bg).verticalScroll(rememberScrollState())
+        val scroll = rememberScrollState()
+        CompositionLocalProvider(LocalSettingsScroll provides scroll) {
+        Column(Modifier.fillMaxSize().background(K.bg).verticalScroll(scroll)
             .padding(bottom = LocalBottomBarInset.current + K.gap8)) {
             if (open == null) {
                 ScreenHeader(T("Settings", "הגדרות"), "", back = onClose)
@@ -288,6 +296,7 @@ fun SettingsScreen(model: KavModel, active: Boolean = true, onClose: () -> Unit)
                 }
             }
         }
+        }
     }
     sheet?.let { open ->
         BottomSheet({ page = null }, scrolls = true) { close ->
@@ -307,7 +316,7 @@ internal fun SeenPlacePicker(model: KavModel, open: Boolean, onClose: () -> Unit
     androidx.compose.animation.AnimatedVisibility(open, enter = modalIn(), exit = modalOut()) {
         var q by remember { mutableStateOf("") }
         PlacePicker(
-            title = T("A place for Google to see", "מקום ש-Google יראה"),
+            title = T("A place for Google to see", "מקום שGoogle יראה"),
             here = null,
             allowMyLocation = false,
             onMyLocation = {},
@@ -491,7 +500,7 @@ private fun DuringTripChoices(startNow: Boolean, onStartNow: (Boolean) -> Unit, 
             ToggleRow(
                 T("Recognize the bus", "זיהוי האוטובוס"), suggestBus, { ModeGlyph(Mode.BUS, toggleInk(suggestBus), 18.dp) }, info = T(
                     "While Kav is open and you move with a bus, Home offers to follow it. Kav's server is asked for the buses around you.",
-                    "כש-Kav פתוחה ואתם נוסעים עם אוטובוס, מסך הבית מציע לעקוב אחריו. השרת של Kav נשאל על האוטובוסים סביבכם.",
+                    "כשKav פתוחה ואתם נוסעים עם אוטובוס, מסך הבית מציע לעקוב אחריו. השרת של Kav נשאל על האוטובוסים סביבכם.",
                 ), onChange = onSuggestBus,
             )
         }
@@ -538,11 +547,11 @@ internal fun MapChoices() {
     InfoHeader(
         T("Provider", "ספק"),
         T(
-            "Kav's map is on your phone and works offline. The others load as you look, so their provider sees the area you view.",
-            "המפה של Kav נמצאת בטלפון ועובדת בלי אינטרנט. האחרות נטענות בזמן הצפייה, ולכן הספק שלהן רואה את האזור שאתם צופים בו.",
+            "Kav's map works offline once it's kept on the phone. Until then it loads as you look, like the others, so its provider sees the area you view.",
+            "המפה של Kav עובדת בלי אינטרנט כשהיא שמורה בטלפון. עד אז היא נטענת בזמן הצפייה, כמו האחרות, ולכן הספק שלה רואה את האזור שאתם צופים בו.",
         ),
     )
-    fun pick(t: MapFile.Type) { MapFile.type = t; Prefs.setMapType(ctx, t) }
+    fun pick(t: MapFile.Type) { MapFile.type = t; Prefs.setMapType(ctx, t); MapFile.fetch(ctx) }
     val providers = MAP_PROVIDERS
     val at = providers.indexOfFirst { MapFile.type in it.second }
     // A provider's first map when it's picked.
@@ -557,7 +566,10 @@ internal fun MapChoices() {
                 MapFile.buildings3d = on; Prefs.setBuildings3d(ctx, on)
             }
         }
+        row { KeepMapRow(MapFile.keep == true) { keepMap(ctx, it) } }
     }
+    // Esri's photos take their names from Kav's map, so the same switch.
+    ProviderRows(open(MapFile.Type.SATELLITE)) { row { KeepMapRow(MapFile.keep == true) { keepMap(ctx, it) } } }
     ProviderRows(open(MapFile.Type.LIBERTY)) {
         for ((t, look) in listOf(
             MapFile.Type.LIBERTY to T("Light, in color", "בהירה, צבעונית"),
@@ -609,57 +621,107 @@ private fun mapSummary(): String {
     return listOf(
         mapName(type),
         when {
-            type == MapFile.Type.SATELLITE -> T("photos from Esri", "תצלומים מ-Esri")
-            p is uk.noammm.kav.data.GovMap -> T("loads from GovMap", "נטענת מ-GovMap")
-            p.online() -> T("loads from OpenFreeMap", "נטענת מ-OpenFreeMap")
+            type == MapFile.Type.SATELLITE -> T("photos from Esri", "תצלומים מEsri")
+            p is uk.noammm.kav.data.GovMap -> T("loads from GovMap", "נטענת מGovMap")
+            p is uk.noammm.kav.data.MapTileProvider.OpenFreeMap && p.online() -> T("loads from OpenFreeMap", "נטענת מOpenFreeMap")
             p.pack.state is MapPack.State.Ready -> T("on your phone", "בטלפון")
+            p.fetchesPack && MapFile.keep != true -> T("loads from GitHub", "נטענת מGitHub")
             else -> T("not downloaded yet", "עוד לא הורדה")
         },
     ).joinToString(" · ")
 }
 
-// The chosen map's download while it isn't on the phone, in one small card, the only place it shows: Keep on your
-// phone, what it's for and its size, with a Download pill at its end; then the bar while it saves, or why it failed with
-// Try again.
+// Kav's own map kept on this phone, or read online as it's looked at (MapFile.keep), the same row in setup and in
+// Settings: its size while it isn't here and that it comes on Wi-Fi, the bar under it while it saves, or why it failed
+// with Try again. In setup the switch is only the answer until Next.
+@Composable
+internal fun KeepMapRow(on: Boolean, onChange: (Boolean) -> Unit) {
+    val ctx = LocalContext.current
+    val pack = uk.noammm.kav.data.MapPacks.STANDARD
+    val state = pack.state
+    val size = megabytes(pack.bytes shr 20)
+    Column(Modifier.fillMaxWidth()) {
+        ToggleRow(
+            T("Keep on phone", "שמירה בטלפון"), on,
+            { Icon(Icons.Rounded.DownloadForOffline, contentDescription = null, tint = toggleInk(on), modifier = Modifier.size(22.dp)) },
+            subtitle = if (on && state is MapPack.State.Ready) size else T("$size on Wi-Fi", "$size בWi-Fi"),
+            info = T(
+                "The map works offline and comes in the background on Wi-Fi. Until it's on the phone, it loads from GitHub as you look, so GitHub sees the area you view.",
+                "המפה עובדת בלי אינטרנט ויורדת ברקע בWi-Fi. עד שהיא בטלפון, היא נטענת מGitHub בזמן הצפייה, ולכן GitHub רואה את האזור שאתם צופים בו.",
+            ),
+            onChange = onChange,
+        )
+        // Kept while it closes, so it doesn't change as it goes.
+        var shown by remember { mutableStateOf(state) }
+        if (state is MapPack.State.Downloading || state is MapPack.State.Failed) shown = state
+        val open = on && (state is MapPack.State.Downloading || state is MapPack.State.Failed)
+        AnimatedVisibility(open, enter = expandVertically(spring(dampingRatio = 1f, stiffness = 500f)) + fadeIn(tween(200, delayMillis = 60)), exit = shrinkVertically(spring(dampingRatio = 1f, stiffness = 500f)) + fadeOut(tween(120))) {
+            Box(Modifier.fillMaxWidth().padding(start = K.gap4, end = K.gap4, bottom = K.gap3)) {
+                when (val now = shown) {
+                    is MapPack.State.Failed -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(K.gap3)) {
+                        Text(T("Couldn't download. ${now.why.text()}", "ההורדה לא הצליחה. ${now.why.text()}").trim(),
+                            style = K.type.subhead, color = K.critical, modifier = Modifier.weight(1f))
+                        SmallButton(T("Try again", "נסו שוב"), false) { pack.download(ctx.applicationContext.filesDir) }
+                    }
+                    else -> DownloadBar((now as? MapPack.State.Downloading)?.progress ?: 1f, T("Saving to your phone…", "שומרים בטלפון…"))
+                }
+            }
+        }
+    }
+}
+
+// The rider's answer to Keep on phone, kept.
+internal fun keepMap(ctx: android.content.Context, on: Boolean) {
+    Prefs.setKeepMap(ctx, on)
+    MapFile.keep(ctx, on)
+}
+
+// Where the file of a map that comes only when asked (OpenFreeMap's) stands, in one small card, the only place it shows:
+// Keep on your phone, what it's for and its size, with a Download pill at its end; then the bar while it saves, or why it
+// failed with Try again; then that it's on the phone. Kav's own map has its switch (KeepMapRow) in its place.
 @Composable
 private fun MapDownload() {
     val ctx = LocalContext.current
     val provider = MapFile.provider()
     val pack = provider.pack
     val state = pack.state
-    // Kept while the card closes once the map is in, so it doesn't flash back to Download.
-    var shown by remember { mutableStateOf(state) }
-    if (state !is MapPack.State.Ready) shown = state
-    AnimatedVisibility(state !is MapPack.State.Ready, enter = expandVertically(spring(dampingRatio = 1f, stiffness = 500f)) + fadeIn(tween(200, delayMillis = 60)), exit = shrinkVertically(spring(dampingRatio = 1f, stiffness = 500f)) + fadeOut(tween(120))) {
+    AnimatedVisibility(provider.usesPack && !provider.fetchesPack, enter = expandVertically(spring(dampingRatio = 1f, stiffness = 500f)) + fadeIn(tween(200, delayMillis = 60)), exit = shrinkVertically(spring(dampingRatio = 1f, stiffness = 500f)) + fadeOut(tween(120))) {
         KavCard(Modifier.padding(top = K.gap3)) {
-            val now = shown
-            // The row and the bar fade into each other while the space eases.
-            androidx.compose.animation.AnimatedContent(
-                now is MapPack.State.Downloading,
-                transitionSpec = {
-                    (fadeIn(tween(220, delayMillis = 60)) togetherWith fadeOut(tween(150)))
-                        .using(androidx.compose.animation.SizeTransform(clip = false) { _, _ -> spring(dampingRatio = 1f, stiffness = 500f) })
-                },
-                label = "mapDownload",
-            ) { saving ->
-                if (saving) DownloadBar((shown as? MapPack.State.Downloading)?.progress ?: 1f, T("Saving to your phone…", "שומרים בטלפון…"))
-                else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(K.gap3)) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(T("Keep on your phone", "שמירה בטלפון"), fontSize = 16.sp, color = K.text)
-                        val size = megabytes(pack.bytes shr 20)
-                        val failed = shown as? MapPack.State.Failed
-                        Text(
-                            when {
-                                failed != null -> T("Couldn't download. ${failed.why}", "ההורדה לא הצליחה. ${failed.why}").trim()
-                                !provider.needsPack -> T("Work offline too · $size", "עובדות גם בלי אינטרנט · $size")
-                                MapFile.type == MapFile.Type.SATELLITE -> T("For the names on the photos · $size", "לשמות שעל התצלומים · $size")
-                                else -> T("Needed for this map · $size", "נדרשת למפה הזו · $size")
-                            },
-                            style = K.type.subhead, color = if (failed != null) K.critical else K.textSecondary,
-                        )
-                    }
-                    SmallButton(if (now is MapPack.State.Failed) T("Try again", "נסו שוב") else T("Download", "הורדה"), false) {
-                        pack.download(ctx.applicationContext.filesDir)
+            val now = state
+            val ready = now is MapPack.State.Ready
+            // Its mark at the start, as the rows above have theirs, lit once the file is on the phone: what follows lines
+            // up with their words and reads as where the file stands.
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(K.gap3)) {
+                Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                    Icon(if (ready) Icons.Rounded.DownloadDone else Icons.Rounded.Download, contentDescription = null,
+                        tint = toggleInk(ready), modifier = Modifier.size(20.dp))
+                }
+                // The row and the bar fade into each other while the space eases.
+                androidx.compose.animation.AnimatedContent(
+                    now is MapPack.State.Downloading, Modifier.weight(1f),
+                    transitionSpec = {
+                        (fadeIn(tween(220, delayMillis = 60)) togetherWith fadeOut(tween(150)))
+                            .using(androidx.compose.animation.SizeTransform(clip = false) { _, _ -> spring(dampingRatio = 1f, stiffness = 500f) })
+                    },
+                    label = "mapDownload",
+                ) { saving ->
+                    if (saving) DownloadBar((pack.state as? MapPack.State.Downloading)?.progress ?: 1f, T("Saving to your phone…", "שומרים בטלפון…"))
+                    else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(K.gap3)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(if (ready) T("On your phone", "שמורה בטלפון") else T("Keep on your phone", "שמירה בטלפון"), fontSize = 16.sp, color = K.text)
+                            val size = megabytes(pack.bytes shr 20)
+                            val failed = now as? MapPack.State.Failed
+                            Text(
+                                when {
+                                    failed != null -> T("Couldn't download. ${failed.why.text()}", "ההורדה לא הצליחה. ${failed.why.text()}").trim()
+                                    else -> T("Work offline too · $size", "עובדות גם בלי אינטרנט · $size")
+                                },
+                                style = K.type.subhead, color = if (failed != null) K.critical else K.textSecondary,
+                            )
+                        }
+                        if (!ready) SmallButton(if (now is MapPack.State.Failed) T("Try again", "נסו שוב") else T("Download", "הורדה"), false) {
+                            pack.download(ctx.applicationContext.filesDir)
+                        }
                     }
                 }
             }
@@ -777,7 +839,7 @@ private fun RouteSettings() {
     InfoHeader(T("Walking and changes", "הליכה והחלפות"), listOf(
         T("Walking pace", "קצב הליכה") to paceInfo(), T("Walking", "הליכה") to walkingInfo(),
         T("Changes", "החלפות") to changesInfo(), T("Time at the stop", "זמן בתחנה") to spareInfo(),
-    ).joinToString("\n") { (row, info) -> "$row — $info" })
+    ).joinToString("\n") { (row, info) -> "$row: $info" })
     ListGroup {
         row {
             PickRow(T("Walking pace", "קצב הליכה"), listOf(T("Slow", "איטי"), T("Usual", "רגיל"), T("Fast", "מהיר")),
@@ -864,7 +926,7 @@ private fun fareProfileName(profile: uk.noammm.kav.data.FareProfile): String = w
 // header of its own, apart from the app's own discount profile above it.
 @Composable
 internal fun FareProfileGroup(header: Boolean = false) {
-    if (header) SectionHeader(T("Prices in Kav", "מחירים ב-Kav"))
+    if (header) SectionHeader(T("Prices in Kav", "מחירים בKav"))
     ListGroup(if (header) Modifier else Modifier.padding(top = K.gap6)) { row { FareProfileChoice() } }
 }
 
@@ -944,7 +1006,7 @@ internal fun CrowdChoice() {
         )
         Prefs.CROWD_GOOGLE -> T(
             "Google Maps' prediction. Google sees the stop you board at and your IP address.",
-            "התחזית של Google Maps. Google רואה את תחנת העלייה ואת כתובת ה-IP שלכם.",
+            "התחזית של Google Maps. Google רואה את תחנת העלייה ואת כתובת הIP שלכם.",
         )
         else -> T("Nothing is shown, and no one is asked.", "לא מוצג דבר, ואף אחד לא נשאל.")
     }
@@ -969,11 +1031,11 @@ private fun AlertsSource() {
             when (s) {
                 Source.GOOGLE -> T(
                     "Asked from your phone for each ride of a trip you open. Google sees the stops you board and leave at, and your IP address.",
-                    "Google נשאלת מהטלפון על כל קו במסלול שפתחתם. היא רואה את התחנות שבהן אתם עולים ויורדים, ואת כתובת ה-IP שלכם.",
+                    "Google נשאלת מהטלפון על כל קו במסלול שפתחתם. היא רואה את התחנות שבהן אתם עולים ויורדים, ואת כתובת הIP שלכם.",
                 )
                 Source.KAV -> T(
                     "Kav's server sends the whole country's list, so it sees your IP address but not your trip.",
-                    "השרת של Kav שולח את הרשימה של כל הארץ, ולכן הוא רואה את כתובת ה-IP שלכם אבל לא את הנסיעה.",
+                    "השרת של Kav שולח את הרשימה של כל הארץ, ולכן הוא רואה את כתובת הIP שלכם אבל לא את הנסיעה.",
                 )
                 Source.OWN -> T(
                     "Your own server sends the whole list the same way.",
@@ -1009,7 +1071,7 @@ internal fun StopPhotoChoice() {
         row {
             ToggleRow(T("Photos", "תמונות"), StopPhotos.enabled, { PhotoGlyph(toggleInk(StopPhotos.enabled)) }, info = T(
                 "A stop's is Street View facing it; a place's is from Google Maps. Google sees the stop or place, and your IP address.",
-                "תמונה של תחנה היא Street View שפונה אליה, ושל מקום מגיעה מ-Google Maps. Google רואה את התחנה או המקום, ואת כתובת ה-IP שלכם.",
+                "תמונה של תחנה היא Street View שפונה אליה, ושל מקום מגיעה מGoogle Maps. ‏Google רואה את התחנה או המקום, ואת כתובת הIP שלכם.",
             )) { on ->
                 StopPhotos.enabled = on; Prefs.setStopPhotos(ctx, on)
             }
@@ -1025,7 +1087,7 @@ internal fun ProxyChoice() {
     val saved = RiderProxy.setting
     InfoHeader(T("Proxy", "פרוקסי"), T(
         "Everything Kav asks for goes through your proxy, so servers see its address, not yours. If it can't be reached, nothing loads.",
-        "כל מה ש-Kav מבקשת עובר דרך הפרוקסי שלכם, כך שהשרתים רואים את הכתובת שלו ולא את שלכם. אם אי אפשר להגיע אליו, שום דבר לא נטען.",
+        "כל מה שKav מבקשת עובר דרך הפרוקסי שלכם, כך שהשרתים רואים את הכתובת שלו ולא את שלכם. אם אי אפשר להגיע אליו, שום דבר לא נטען.",
     ))
     val kinds = RiderProxy.Kind.entries
     var kind by remember { mutableStateOf(saved.kind) }
@@ -1084,7 +1146,7 @@ internal fun ProxyChoice() {
             }
             if (!RiderProxy.pagesFollow) Text(
                 T("This phone's WebView can't use a proxy: pages shown in Kav connect directly.",
-                    "ה-WebView בטלפון הזה לא תומך בפרוקסי: עמודים שמוצגים ב-Kav מתחברים ישירות."),
+                    "הWebView בטלפון הזה לא תומך בפרוקסי: עמודים שמוצגים בKav מתחברים ישירות."),
                 style = K.type.subhead, color = K.problem,
             )
         }
@@ -1101,7 +1163,7 @@ internal fun LiveSource() {
                 Source.GOOGLE -> ""
                 Source.KAV -> T(
                     "From the Ministry of Transport, with Kav's arrival times. The server sees the lines and area you look at, not your IP address.",
-                    "ממשרד התחבורה, עם זמני ההגעה של Kav. השרת רואה את הקווים והאזור שאתם צופים בהם, לא את כתובת ה-IP שלכם.",
+                    "ממשרד התחבורה, עם זמני ההגעה של Kav. השרת רואה את הקווים והאזור שאתם צופים בהם, לא את כתובת הIP שלכם.",
                 )
                 Source.OWN -> T("Your own copy of Kav's server. ", "עותק משלכם של השרת של Kav. ") + kavStill()
             }
@@ -1137,7 +1199,7 @@ internal fun PlanningSource() {
                 Source.GOOGLE -> ""
                 Source.KAV -> T(
                     "Kav's server plans the trips you search for. It sees each trip's two points and time, not your IP address.",
-                    "השרת של Kav מתכנן את המסלולים שאתם מחפשים. הוא רואה את שתי הנקודות והשעה של כל מסלול, לא את כתובת ה-IP שלכם.",
+                    "השרת של Kav מתכנן את המסלולים שאתם מחפשים. הוא רואה את שתי הנקודות והשעה של כל מסלול, לא את כתובת הIP שלכם.",
                 )
                 Source.OWN -> T("Your own copy of Kav's server plans your trips. ", "עותק משלכם של השרת של Kav מתכנן את המסלולים שלכם. ") + kavStill()
             }
@@ -1206,7 +1268,7 @@ internal fun TimetableSource() {
         // Set up above already when live locations or trip planning come from it too.
         fields = KavLive.source != Source.OWN && KavPlan.source != Source.OWN,
         note = if (Schedules.source == Source.OWN && KavLive.ownServer.isEmpty() && (KavLive.source == Source.OWN || KavPlan.source == Source.OWN)) {
-            T("Set up your server above. Until then, the week comes from GitHub.", "הגדירו את השרת שלכם למעלה. עד אז, השבוע מגיע מ-GitHub.")
+            T("Set up your server above. Until then, the week comes from GitHub.", "הגדירו את השרת שלכם למעלה. עד אז, השבוע מגיע מGitHub.")
         } else null,
     ) { c ->
         val answers = c as? KavLive.Check.Answers
@@ -1468,7 +1530,7 @@ private fun SourceChoice(
                 // once; connected straight away.
                 var scanning by remember { mutableStateOf(false) }
                 val askCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> scanning = ok }
-                KavButton(T("Scan the server's QR code", "סריקת קוד ה-QR של השרת"), {
+                KavButton(T("Scan the server's QR code", "סריקת קוד הQR של השרת"), {
                     if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.CAMERA) ==
                         android.content.pm.PackageManager.PERMISSION_GRANTED) scanning = true
                     else askCamera.launch(android.Manifest.permission.CAMERA)
@@ -1553,7 +1615,7 @@ private fun CheckLines(c: KavLive.Check) {
     val lines: List<Pair<Boolean, String>> = when (c) {
         is KavLive.Check.Unreached -> listOf(false to when (c.why) {
             KavLive.Check.Why.NO_SUCH_HOST -> T("No server found at that address.", "לא נמצא שרת בכתובת הזו.")
-            KavLive.Check.Why.HTTPS -> T("Its HTTPS certificate isn't valid, so Kav won't use it.", "תעודת ה-HTTPS שלו לא תקינה, ולכן Kav לא תשתמש בו.")
+            KavLive.Check.Why.HTTPS -> T("Its HTTPS certificate isn't valid, so Kav won't use it.", "תעודת הHTTPS שלו לא תקינה, ולכן Kav לא תשתמש בו.")
             KavLive.Check.Why.TIMEOUT -> T("It didn't answer in time.", "הוא לא ענה בזמן.")
             KavLive.Check.Why.NO_ANSWER -> T("Nothing answers at that address.", "שום דבר לא עונה בכתובת הזו.")
         })
@@ -1624,7 +1686,7 @@ internal fun LinkOptions(onChange: () -> Unit) {
     val kavTheme = K.look.name.lowercase()
     ListGroup(Modifier.padding(top = K.gap6)) {
         row {
-            ToggleRow(T("Page matches my Kav", "כמו ה-Kav שלי"), matching,
+            ToggleRow(T("Page matches my Kav", "כמו הKav שלי"), matching,
                 { Icon(Icons.Rounded.Sync, null, tint = toggleInk(matching), modifier = Modifier.size(20.dp)) },
                 info = T("The shared page's language, stop names and colors.",
                     "השפה, שמות התחנות והצבעים של העמוד המשותף.")) { on ->
@@ -1742,11 +1804,11 @@ internal fun TimetableUpdates() {
     var mobile by remember { mutableStateOf(Prefs.timetableOnMobile(ctx)) }
     ListGroup(Modifier.padding(top = K.gap6)) {
         row {
-            val from = if (KavLive.timetableServer != null) T("From your server", "מהשרת שלכם") else T("From GitHub", "מ-GitHub")
+            val from = if (KavLive.timetableServer != null) T("From your server", "מהשרת שלכם") else T("From GitHub", "מGitHub")
             ListRow(
                 T("Timetable updates", "עדכון לוח הזמנים"),
                 Modifier.semantics { toggleableState = if (on) ToggleableState.On else ToggleableState.Off },
-                subtitle = if (mobile) from else from + T(", on Wi-Fi", ", ב-Wi-Fi"),
+                subtitle = if (mobile) from else from + T(", on Wi-Fi", ", בWi-Fi"),
                 trailing = { KavSwitch(on) }, onClick = { on = !on; Prefs.setTimetableUpdates(ctx, on) }, chevron = false,
                 info = T("The week of departures on your phone, for stop boards and planning without signal.",
                     "שבוע היציאות שבטלפון, ללוחות התחנות ולתכנון בלי קליטה."),
@@ -1894,7 +1956,7 @@ internal fun PlaceSearchChoice() {
     val ctx = LocalContext.current
     InfoHeader(T("Search places with", "חיפוש מקומות עם"), T(
         "Google finds the most places. OpenStreetMap's are mapped by people, and Photon searches them. Either gets what you type.",
-        "ל-Google יש הכי הרבה מקומות. המקומות של OpenStreetMap ממופים בידי אנשים, ו-Photon מחפש בהם. שניהם מקבלים את מה שאתם מקלידים.",
+        "לGoogle יש הכי הרבה מקומות. המקומות של OpenStreetMap ממופים בידי אנשים, וPhoton מחפש בהם. שניהם מקבלים את מה שאתם מקלידים.",
     ))
     KavSegmented(
         listOf("Google", "OpenStreetMap"), selected = uk.noammm.kav.data.Search.ALL.indexOf(uk.noammm.kav.data.Search.provider),
@@ -1922,12 +1984,13 @@ internal fun PrivacyRows(model: KavModel, onChoose: () -> Unit) {
             }
         }
         row {
+            // Its name wraps at a large text size rather than being cut.
             ToggleRow(T("Exact house numbers", "מספרי בתים מדויקים"), house, {
                 Icon(Icons.Outlined.Home, null, tint = toggleInk(house), modifier = Modifier.size(20.dp))
             }, info = T(
                 "When you type a street, number and town, Kav also asks GovMap, the Survey of Israel's map, and uses its point if the search's is far off. GovMap gets what you type, never your location.",
                 "‏Kav שואלת גם את GovMap, המפה של המרכז למיפוי ישראל, כשאתם מקלידים רחוב, מספר ועיר, ומשתמשת בנקודה שלה אם זו של החיפוש רחוקה. GovMap מקבלת את מה שאתם מקלידים, אף פעם לא את המיקום שלכם.",
-            )) { on ->
+            ), titleMaxLines = Int.MAX_VALUE) { on ->
                 house = on; uk.noammm.kav.data.Addresses.checkHouse = on; uk.noammm.kav.Prefs.setHouseCheck(ctx, on)
             }
         }
@@ -1950,10 +2013,11 @@ internal fun toggleInk(on: Boolean): Color =
 @Composable
 internal fun ToggleRow(
     title: String, on: Boolean, glyph: @Composable () -> Unit, subtitle: String? = null,
-    subtitleMaxLines: Int = 1, subtitleColor: Color? = null, info: String? = null, onChange: (Boolean) -> Unit,
+    subtitleMaxLines: Int = 1, subtitleColor: Color? = null, info: String? = null, titleMaxLines: Int = 1,
+    onChange: (Boolean) -> Unit,
 ) = ListRow(
     title, subtitle = subtitle, info = info,
-    subtitleMaxLines = subtitleMaxLines, subtitleColor = subtitleColor,
+    subtitleMaxLines = subtitleMaxLines, subtitleColor = subtitleColor, titleMaxLines = titleMaxLines,
     modifier = Modifier.semantics { toggleableState = if (on) ToggleableState.On else ToggleableState.Off },
     leading = { Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) { glyph() } },
     trailing = { KavSwitch(on) }, onClick = { onChange(!on) }, chevron = false,
@@ -2238,7 +2302,7 @@ private fun Credits() {
             SheetHeader(T("Credits", "קרדיטים"), { close { open = false } })
             Absent(
                 T("How busy", "עומס"),
-                T("The Ministry of Transport's count of Rav-Kav taps, from data.gov.il.", "ספירת תיקופי הרב-קו של משרד התחבורה, מ-data.gov.il."),
+                T("The Ministry of Transport's count of Rav-Kav taps, from data.gov.il.", "ספירת תיקופי הרב-קו של משרד התחבורה, מdata.gov.il."),
             )
             Absent(
                 T("Maps", "מפות"),
@@ -2248,7 +2312,7 @@ private fun Credits() {
                         "Fiord Color (MapTiler, OpenMapTiles, Mapbox, CARTO, Maputnik), Noto fonts (SIL Open Font License). " +
                         "Road numbers drawn as the Ministry of Transport's route markers.",
                     "נתוני המפה © תורמי OpenStreetMap, Protomaps. צילומי הלוויין: Esri, Vantor, Earthstar Geographics. " +
-                        "מפות OpenFreeMap: ‏OpenFreeMap, © OpenMapTiles, בסגנונות על פי OSM Bright, ‏OSM Liberty, ‏Dark Matter ו-Fiord " +
+                        "מפות OpenFreeMap: ‏OpenFreeMap, © OpenMapTiles, בסגנונות על פי OSM Bright, ‏OSM Liberty, ‏Dark Matter וFiord " +
                         "Color ‏(MapTiler, OpenMapTiles, Mapbox, CARTO, Maputnik), גופני Noto ‏(SIL Open Font License). " +
                         "מספרי הדרכים מצוירים כתמרורי מספר הדרך של משרד התחבורה.",
                 ),
@@ -2256,7 +2320,7 @@ private fun Credits() {
             Absent(
                 T("Buses", "אוטובוסים"),
                 T("The Ministry of Transport's file of the operators' buses, from data.gov.il.",
-                    "קובץ ציי האוטובוסים של המפעילים, של משרד התחבורה, מ-data.gov.il."),
+                    "קובץ ציי האוטובוסים של המפעילים, של משרד התחבורה, מdata.gov.il."),
             )
         }
     }

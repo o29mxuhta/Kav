@@ -9,7 +9,7 @@ import android.content.Context;
  */
 public interface Kav {
     /** This API's version. A newer Kav keeps every method of an older one. 2: map, provide, home, onSettings, pickPlace, settingsScreen.
-     *  3: KavUi's multi-line textField, iconButton and pages. 4: action, kavAction, part, addTicket, hook, hooked, deoptimize, kavClassLoader. 5: prefs, trips, onTrip, widget, refreshWidget, stops, vehicles, departures, addRides, capture, captureBehind,
+     *  3: KavUi's multi-line textField, iconButton and pages. 4: action, kavAction, part, addTicket, hook, hooked, deoptimize, kavClassLoader. 5: prefs, trips, onTrip, widget, refreshWidget, stops, vehicles, departures, addRides, capture, captureBehind, pieces,
      *  plan, switchTrip, alarm, onAlarm, pickFile. */
     int API = 5;
 
@@ -36,10 +36,13 @@ public interface Kav {
     /** API 5. Told about the trip the rider follows (Start on a trip's page), as JSON text: {"event", "trip", "from",
      *  "to", "step", "eta", "reason"}. event: "start", "step" (the rider moved on to another step), "replan" (a new route
      *  on the way), "eta" (Kav's estimate of when the trip gets there moved to another minute, also with Kav in the
-     *  background) or "end" (reason "arrived", or "ended" when the rider ended it before). eta: when the trip gets there
-     *  as Kav estimates it now, in seconds since 1970, the trip notification's "Arrive". A trip already under way is told
-     *  at once, as "start". Only while the rider allows it on the extension's page; on a thread of Kav's, never the main
-     *  one. null stops it. Needs a contribution with capability "trips.follow"; without it, it throws. */
+     *  background), "alight" (its estimate of step.alightAt moved to another minute, also in the background; when both
+     *  did, right after "eta") or "end" (reason "arrived", or "ended" when the rider ended it before). eta: when the
+     *  trip gets there as Kav estimates it now, in seconds since 1970, the trip notification's "Arrive". step.alightAt:
+     *  for a ride or a wait, when its ride gets to the stop the rider gets off at, as Kav estimates it now (as its
+     *  warning that a change won't work does), in seconds since 1970; null for other steps. A trip already under way is
+     *  told at once, as "start". Only while the rider allows it on the extension's page; on a thread of Kav's, never the
+     *  main one. null stops it. Needs a contribution with capability "trips.follow"; without it, it throws. */
     default void onTrip(TripListener listener) {}
 
     /** API 5. A home screen widget's content, for a widget the manifest declares in "widgets" (with a contribution with
@@ -86,7 +89,9 @@ public interface Kav {
      *  throws. Told on the main thread: the picture, the size of the screen.overlay part's views, with Kav's maps and
      *  what those views draw in it; and pieces, a JSON array of {"x", "y", "w", "h", "kind"}, the box of each piece in
      *  the picture's pixels, kind "button", "field", "card" (a surface with its own background, whole with what it holds),
-     *  "text" or "image". Never a piece's text, and never what is typed:
+     *  "text" or "image"; and "cut", the sides ("top", "bottom", "left", "right") where the box is cut off by what holds
+     *  the piece (a list's edge it slides past) or by the screen's edge, so its edge there is no edge on the screen; a
+     *  whole box has none. Kav 5.2.5 and older don't give "cut". Never a piece's text, and never what is typed:
      *  each field's inside is painted over in the picture. null and "[]" when Kav isn't in front or the picture couldn't be taken. The picture is yours: recycle it
      *  when you're done. From any thread. */
     default void capture(Captured captured) {}
@@ -102,6 +107,13 @@ public interface Kav {
      *  own, and a piece with nothing of its own (a box only over the map) isn't given. null, null and "[]" as with
      *  capture. From any thread. */
     default void captureBehind(CapturedBehind captured) {}
+
+    /** API 5. Where the pieces of Kav's screen are now, as capture gives them, without a picture: so cheap that a view
+     *  that rides on them can ask on each frame it draws while the screen moves. Asked from a screen.overlay view's
+     *  onDraw, they are where Kav draws them in that same frame. Needs a contribution with capability "screen.capture";
+     *  without it, it throws. On the main thread only, elsewhere it throws. "[]" when Kav isn't in front. Kav 5.2.5
+     *  and older don't have it (it throws NoSuchMethodError or AbstractMethodError there): use capture on those. */
+    default String pieces() { return "[]"; }
 
     /** API 5. Kav's own trip planner, as Kav's search asks it. query, as JSON text: {"from": [lat, lon], "to": [lat, lon],
      *  "at", "way", "settings", "modes"}: at in seconds since 1970 (0 or none for now), way "d" to leave at it or "a" to
