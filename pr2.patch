@@ -1,0 +1,183 @@
+From 7f21a63539c64f3f54b0e2986fe6db2b6556bf62 Mon Sep 17 00:00:00 2001
+From: o29mxuhta <hassonipulus@protonmail.ch>
+Date: Sun, 6 Dec 2026 15:38:36 +0200
+Subject: [PATCH] Trip: a missed ride the plan survives stays quiet (issue
+ #167)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A bus that went past without the rider no longer brings up "You missed
+it" with an offer to search a new route when the next departure at the
+same stop keeps the plan: the change after the ride still made by the
+usual rule, or nothing after the ride. The wait card gets a quiet line
+instead: what went, the next one ("האוטובוס הבא" / "הרכבת הבאה", by
+the ride's kind), and what it still makes. No notification either:
+planFailure is the single source for the card and TripService's alert.
+When there is no next one, or the change breaks, the failure flow is
+exactly as before.
+---
+ .../main/java/uk/noammm/kav/ui/Navigate.kt    | 12 +++
+ .../src/main/java/uk/noammm/kav/ui/Replan.kt  | 94 ++++++++++++++++++-
+ 2 files changed, 102 insertions(+), 4 deletions(-)
+
+diff --git a/android/app/src/main/java/uk/noammm/kav/ui/Navigate.kt b/android/app/src/main/java/uk/noammm/kav/ui/Navigate.kt
+index 8f6b8b1..da0b491 100644
+--- a/android/app/src/main/java/uk/noammm/kav/ui/Navigate.kt
++++ b/android/app/src/main/java/uk/noammm/kav/ui/Navigate.kt
+@@ -355,6 +355,11 @@ fun NavigateScreen(
+     // A walk whose ride can't be made from where the rider went (detour()): asked about as being off the route is.
+     var asked by remember(trip, currentStep) { mutableStateOf<Failure?>(null) }
+     val failure = (failing ?: held?.takeIf { it.first == currentStep }?.second ?: asked)?.takeIf { it.key !in kept }
++    // A ride missed whose plan survives on its next departure: a quiet line on the wait card, not the problem card
++    // (ImNoammm/Kav issue #167, fork only). Nothing is said while a real failure shows (guarded at the card).
++    val missedKept = remember(trip, r, chosen, currentStep, fix, now / 5) {
++        if (journey == null) null else missedKeptLine(steps, currentStep, trip, r, chosen, fix, now)
++    }
+     var replanning by remember(trip) { mutableStateOf(false) }
+     var replanFailed by remember(trip) { mutableStateOf(false) }
+     // On a walk, the sharp fixes in a row off the route (offWalk), and off the walk's own path (aside). Far off the
+@@ -597,6 +602,7 @@ fun NavigateScreen(
+                                     pay = Shown.payments,
+                                     report = { model.openReport(it) },
+                                     tripArgs = ::tripArgs,
++                                    waitNote = if (failure != null) null else missedKept?.takeIf { it.step == page }?.line,
+                                 )
+                             }
+                         }
+@@ -829,6 +835,8 @@ internal fun StepCard(
+     // navigation screen (navParts), extensions' views go in the wait and ride cards (nav.wait.details, nav.ride.details).
+     tripArgs: (() -> org.json.JSONObject)? = null,
+     navParts: Boolean = true,
++    // A missed ride the plan survives: the wait card's quiet line (missedKeptLine), on the wait step's card only.
++    waitNote: String? = null,
+ ) {
+     when (step) {
+         // The place is the card's first line: a Hebrew header can't end in "from" with its place on the line under it.
+@@ -1007,6 +1015,10 @@ internal fun StepCard(
+                         AlertRow(lineAlert(r, ride, wait))
+                     }
+                 }
++                if (waitNote != null) {
++                    Spacer(Modifier.height(K.gap2))
++                    Text(waitNote, style = K.type.subhead, color = K.textSecondary)
++                }
+             }
+         }
+ 
+diff --git a/android/app/src/main/java/uk/noammm/kav/ui/Replan.kt b/android/app/src/main/java/uk/noammm/kav/ui/Replan.kt
+index 5500a02..c104162 100644
+--- a/android/app/src/main/java/uk/noammm/kav/ui/Replan.kt
++++ b/android/app/src/main/java/uk/noammm/kav/ui/Replan.kt
+@@ -228,6 +228,87 @@ internal fun busGone(ride: Transit.Leg, r: Transit.Resolved, rider: Fix, now: Lo
+     return ahead >= PAST_STOP_M && alongPath(rider.lat, rider.lon, shape) + BEHIND_M + 3 * rider.slack < ahead
+ }
+ 
++// The mode as "the bus"/"האוטובוס", and whether it's feminine in Hebrew ("עברה", not "עבר").
++private fun definiteMode(ride: Transit.Leg, r: Transit.Resolved): Pair<String, Boolean> = when (legMode(ride, r)) {
++    Mode.BUS -> T("the bus", "האוטובוס") to false
++    Mode.TRAIN -> T("the train", "הרכבת") to true
++    Mode.TRAM -> T("the light rail", "הרכבת הקלה") to true
++    Mode.SUBWAY -> T("the metro", "המטרו") to false
++    Mode.FERRY -> T("the ferry", "המעבורת") to true
++    Mode.CABLE, Mode.GONDOLA -> T("the cable car", "הרכבל") to false
++    Mode.FUNICULAR -> T("the funicular", "הפוניקולר") to false
++    Mode.TAXI -> T("the share taxi", "מונית השירות") to true
++    Mode.OTHER -> T("the ride", "הנסיעה") to true
++}
++
++// "The next bus"/"האוטובוס הבא", the Hebrew form by the mode's gender ("הרכבת הבאה").
++private fun nextMode(ride: Transit.Leg, r: Transit.Resolved): String = when (legMode(ride, r)) {
++    Mode.BUS -> T("The next bus", "האוטובוס הבא")
++    Mode.TRAIN -> T("The next train", "הרכבת הבאה")
++    Mode.TRAM -> T("The next light rail", "הרכבת הקלה הבאה")
++    Mode.SUBWAY -> T("The next metro", "המטרו הבא")
++    Mode.FERRY -> T("The next ferry", "המעבורת הבאה")
++    Mode.CABLE, Mode.GONDOLA -> T("The next cable car", "הרכבל הבא")
++    Mode.FUNICULAR -> T("The next funicular", "הפוניקולר הבא")
++    Mode.TAXI -> T("The next share taxi", "מונית השירות הבאה")
++    Mode.OTHER -> T("The next one", "הנסיעה הבאה")
++}
++
++// The rider's ride went without them, but the plan still works on the next departure at the same stop: true with a
++// known next departure of any of the lines the plan offers there, when what comes after still works: the change
++// after the ride is made by the usual rule (CHANGE_LATE_S), estimating the arrival from that next departure with
++// the ride's own planned duration; and a ride with nothing after it keeps working whenever a next one is known -
++// searching from the same stop could offer nothing better (ImNoammm/Kav issue #167, fork only).
++internal fun keptOnNext(
++    steps: List<Step>, waiting: Step.Wait, ride: Transit.Leg, trip: Transit.Itinerary, r: Transit.Resolved,
++    now: Long, next: Long,
++): Boolean {
++    if (next <= 0) return false
++    val rideStep = steps.getOrNull(steps.indexOf(waiting) + 1) as? Step.Ride ?: return true
++    val change = rideStep.change ?: return true
++    val ready = next + (ride.arr - ride.dep) + walkBetween(trip, rideStep.legIndex, change.legIndex)
++    return Transit.boardingOptions(change.ride, change.wait).any { (o, w) ->
++        departureOf(o, w, r, now).let { it.status != 3 && it.timeUtc + CHANGE_LATE_S >= ready }
++    }
++}
++
++// A missed ride the plan survives, for the wait card's quiet line: its step, and what went, what comes next, and
++// what the next one still makes. Null while nothing survived is known (then planFailure's failure says it, or
++// nothing does).
++internal class MissedKept(val step: Int, val line: String)
++
++internal fun missedKeptLine(
++    steps: List<Step>, current: Int, trip: Transit.Itinerary, r: Transit.Resolved, chosen: Map<Int, Int>, fix: Fix?, now: Long,
++): MissedKept? {
++    if (steps.isEmpty()) return null
++    val at = current.coerceIn(0, steps.lastIndex)
++    if (steps[at] is Step.Start || steps[at] is Step.Arrive) return null
++    val live = fix?.takeIf { it.isFresh(now) } ?: return null
++    val waiting = steps.drop(at).takeWhile { it !is Step.Ride }.firstOrNull { it is Step.Wait } as? Step.Wait ?: return null
++    val (ride, wait) = choice(waiting, chosen)
++    if (!busGone(ride, r, live, now)) return null
++    val next = nextDeparture(Transit.boardingOptions(waiting.ride, waiting.wait), r, now, now, ride.tripId)
++    if (!keptOnNext(steps, waiting, ride, trip, r, now, next)) return null
++    val hm = clockFormat()
++    fun time(utc: Long) = hm.format(java.util.Date(utc * 1000))
++    val (theMode, feminine) = definiteMode(ride, r)
++    val wentAt = time(departureOf(ride, wait, r, now).timeUtc)
++    val mode = modeName(legMode(ride, r)).lowercase()
++    val went = T("The $wentAt $mode has gone without you.",
++        if (feminine) "$theMode של $wentAt עברה בלעדיכם." else "$theMode של $wentAt עבר בלעדיכם.")
++    val rideStep = steps.getOrNull(steps.indexOf(waiting) + 1) as? Step.Ride
++    val still = when (val change = rideStep?.change) {
++        null -> T("No change to the route.", "אין שינוי במסלול.")
++        else -> {
++            val (cr, cw) = choice(change, chosen)
++            val changeAt = time(departureOf(cr, cw, r, now).timeUtc)
++            T("No change to the route - you'll still make the $changeAt ${modeName(legMode(cr, r)).lowercase()}.",
++                "אין שינוי במסלול - עדיין תספיקו את ${definiteMode(cr, r).first} של $changeAt.")
++        }
++    }
++    return MissedKept(steps.indexOf(waiting), "${nextMode(ride, r)}: ${time(next)}. $went $still")
++}
++
+ // Whether the trip's plan has stopped working, and where a new route would start: null while it works, or while Kav
+ // can't tell. Nothing is decided before the trip sets out.
+ internal fun planFailure(
+@@ -263,12 +344,17 @@ internal fun planFailure(
+         }
+     }
+ 
+-    // Its bus has gone by without the rider.
++    // Its bus has gone by without the rider. When the plan survives on the next departure at the same stop
++    // (keptOnNext; the wait card says so, missedKeptLine), there is nothing to fix and no new route to offer:
++    // no failure (ImNoammm/Kav issue #167, fork only).
+     if (waiting != null && live != null) {
+         val (ride, _) = choice(waiting, chosen)
+-        if (busGone(ride, r, live, now)) return Failure(Broken.GONE, "gone-${waiting.legIndex}-${ride.tripId}",
+-            ReplanFrom(live.lat to live.lon, 0, keep, done), ride,
+-            next = nextDeparture(Transit.boardingOptions(waiting.ride, waiting.wait), r, now, now, ride.tripId))
++        if (busGone(ride, r, live, now)) {
++            val next = nextDeparture(Transit.boardingOptions(waiting.ride, waiting.wait), r, now, now, ride.tripId)
++            if (!keptOnNext(steps, waiting, ride, trip, r, now, next)) return Failure(Broken.GONE,
++                "gone-${waiting.legIndex}-${ride.tripId}", ReplanFrom(live.lat to live.lon, 0, keep, done), ride,
++                next = next)
++        }
+     }
+ 
+     // The change after the ride ridden, or after the one walked to or waited for, can't be made: its bus gets there more
+-- 
+2.34.1
