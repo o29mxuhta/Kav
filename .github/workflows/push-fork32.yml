@@ -1,0 +1,27 @@
+name: Push fix branch home-order-look
+
+on:
+  push:
+    branches: ['build/fork32-push']
+
+permissions:
+  contents: write
+
+jobs:
+  push-branch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Make fix/home-order-look from main with the fork.32 fix
+        run: |
+          set -ex
+          git config user.name o29mxuhta
+          git config user.email hassonipulus@protonmail.ch
+          cp fork32.patch "$RUNNER_TEMP/p.patch"
+          git checkout -b fix/home-order-look origin/main
+          git am < "$RUNNER_TEMP/p.patch"
+          git log --oneline -3
+          git diff origin/main --stat
+          git push origin fix/home-order-look
