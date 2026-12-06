@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import uk.noammm.kav.KavModel
 import uk.noammm.kav.TripNotice
 import uk.noammm.kav.plateIcon
@@ -58,17 +59,21 @@ fun PipOverlay(model: KavModel) {
                 // When the bus leaves your stop, or gets you to yours, in the search results' colours for that time.
                 val due = n.due?.let { depColour(it) }
                 Column(Modifier.weight(1f)) {
-                    // The due time ("in 3 min") is already the chip on the right: drop it from the title here.
-                    val title = n.dueText.takeIf { it.isNotEmpty() && n.title.endsWith(" · $it") }
-                        ?.let { n.title.removeSuffix(" · $it") } ?: n.title
-                    LiveText(
-                        buildAnnotatedString { append(title) },
-                        style = K.type.subhead.copy(color = K.text, fontWeight = FontWeight.SemiBold),
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
+                    // The time (the chip on the right already says it) and the bus's "Live" word are left off here, so
+                    // the station and the arrival get the room.
+                    val dueTxt = n.dueText
+                    val title = when {
+                        dueTxt.isEmpty() -> n.title
+                        n.title.endsWith(" · $dueTxt") -> n.title.removeSuffix(" · $dueTxt")
+                        n.title.startsWith("$dueTxt · ") && n.chip == dueTxt -> n.title.removePrefix("$dueTxt · ")
+                        else -> n.title
+                    }
+                    FitText(title, style = K.type.subhead.copy(color = K.text, fontWeight = FontWeight.SemiBold), min = 0.7f)
+                    val live = T(" · Live", " · בזמן אמת")
                     FitText(
-                        listOf(n.text, n.arrive).filter { it.isNotBlank() }.joinToString(" · "),
-                        style = K.type.caption,
+                        listOf(n.text.replace(live, ""), n.arrive)
+                            .filter { it.isNotBlank() }.joinToString(" · "),
+                        style = K.type.caption.copy(fontSize = 13.sp), min = 0.75f,
                     )
                 }
                 if (n.chip.isNotBlank()) LiveText(
@@ -123,12 +128,12 @@ private fun TripBar(n: TripNotice) {
     }
 }
 
-// One line that shrinks until all of it fits, never cut with an ellipsis.
+// One line that shrinks, down to `min` of its size, until all of it fits.
 @Composable
-private fun FitText(text: String, style: androidx.compose.ui.text.TextStyle) {
+private fun FitText(text: String, style: androidx.compose.ui.text.TextStyle, min: Float) {
     var scale by remember(text) { mutableFloatStateOf(1f) }
     Text(
         text, style = style.copy(fontSize = style.fontSize * scale), maxLines = 1, softWrap = false,
-        onTextLayout = { if (it.hasVisualOverflow && scale > 0.4f) scale *= 0.92f },
+        onTextLayout = { if (it.hasVisualOverflow && scale > min) scale = (scale * 0.94f).coerceAtLeast(min) },
     )
 }
