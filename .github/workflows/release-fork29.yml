@@ -32,8 +32,8 @@ jobs:
         env:
           KS: ${{ secrets.DEBUG_KEYSTORE_B64 }}
         run: |
-          test -n '$KS'
-          echo '$KS' | base64 -d > '$RUNNER_TEMP/debug.keystore'
+          test -n "$KS"
+          echo "$KS" | base64 -d > "$RUNNER_TEMP/debug.keystore"
       - name: Assemble fork.29 APK
         working-directory: android
         env:
@@ -50,4 +50,4 @@ jobs:
             yet; the permission is only declared so it can be allowed there.
             Not tried on a phone yet. Installs over the previous fork build (same package and key).
         run: |
-          gh release create v5.3-fork.29 android/app/build/outputs/apk/debug/app-debug.apk -R o29mxuhta/Kav --prerelease --target fork29-candidate --title 'Kav-Dev 5.3-fork.29' --notes '$NOTES'
+          gh release create v5.3-fork.29 android/app/build/outputs/apk/debug/app-debug.apk -R o29mxuhta/Kav --prerelease --target fork29-candidate --title "Kav-Dev 5.3-fork.29" --notes "$NOTES"
