@@ -304,6 +304,9 @@ fun SettingsScreen(model: KavModel, active: Boolean = true, onClose: () -> Unit)
                     // The fare profile is Kav's own, not paying's: outside the page's part, so an extension that takes over
                     // the Paying page can't hide it. Kav's prices on every route follow it.
                     if (open.id == "paying") Column(Modifier.fillMaxWidth().padding(horizontal = K.gap3)) { FareProfileGroup(header = Shown.payments) }
+                    // Fork: extensions that draw over other apps need Android's own yes for it (5.3 dropped
+                    // the declaration with PayOverlay). The row says where it stands and opens Android's screen.
+                    if (open.id == "extensions") Column(Modifier.fillMaxWidth().padding(horizontal = K.gap3)) { OverlayAccessRow() }
                 }
             }
         }
@@ -2346,5 +2349,31 @@ internal fun ClockChoice(ctx: android.content.Context, modifier: Modifier = Modi
         selected = if (Shown.twelveHour) 1 else 0,
         onSelect = { i -> Shown.twelveHour = i == 1; Prefs.setTwelveHour(ctx, i == 1) },
         modifier = modifier,
+    )
+}
+
+// Fork: "Display over other apps" is the one permission Android keeps on its own screen. An extension that draws
+// (or a trip overlay, when one lands) needs it; this row shows where it stands and opens that screen for Kav.
+@Composable
+private fun OverlayAccessRow() {
+    val ctx = LocalContext.current
+    var allowed by remember { mutableStateOf(android.provider.Settings.canDrawOverlays(ctx)) }
+    val owner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(owner) {
+        val watch = androidx.lifecycle.LifecycleEventObserver { _, ev ->
+            if (ev == androidx.lifecycle.Lifecycle.Event.ON_RESUME) allowed = android.provider.Settings.canDrawOverlays(ctx)
+        }
+        owner.lifecycle.addObserver(watch)
+        onDispose { owner.lifecycle.removeObserver(watch) }
+    }
+    ListRow(
+        T("Display over other apps", "הצגה מעל אפליקציות אחרות"),
+        subtitle = if (allowed) T("Allowed", "מאושר") else T("Not allowed - tap to open Android's setting", "לא מאושר - הקשה פותחת את ההגדרה של Android"),
+        onClick = {
+            ctx.startActivity(android.content.Intent(
+                android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                android.net.Uri.parse("package:" + ctx.packageName),
+            ))
+        },
     )
 }
