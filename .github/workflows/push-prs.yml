@@ -1,0 +1,30 @@
+name: Push upstream PR branches
+
+on:
+  push:
+    branches: ['build/prs-push']
+
+permissions:
+  contents: write
+
+jobs:
+  push-branches:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Branch pr/home-reorder and pr/issue-167 off upstream main
+        run: |
+          set -ex
+          git config user.name o29mxuhta
+          git config user.email hassonipulus@protonmail.ch
+          git fetch https://github.com/ImNoammm/Kav.git main
+          git checkout -b pr/home-reorder FETCH_HEAD
+          git am < pr1.patch
+          git log --oneline -3
+          git push -f origin pr/home-reorder
+          git checkout -b pr/issue-167 FETCH_HEAD
+          git am < pr2.patch
+          git log --oneline -2
+          git push -f origin pr/issue-167
