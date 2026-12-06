@@ -1,0 +1,53 @@
+name: Release fork 29
+
+on:
+  push:
+    branches: ['build/fork29-release']
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Fork version code 74 over fork.28's 73
+        run: |
+          set -e
+          F=android/app/build.gradle.kts
+          sed -i 's/versionCode = 73$/versionCode = 74/' $F
+          grep -n 'versionCode' $F | head -2
+          grep -q 'versionCode = 74' $F
+          git config user.name o29mxuhta
+          git config user.email hassonipulus@protonmail.ch
+          git add -A android
+          git commit -m 'Fork 5.3-fork.29: versionCode 74'
+      - name: Fixed signing key
+        env:
+          KS: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          test -n '$KS'
+          echo '$KS' | base64 -d > '$RUNNER_TEMP/debug.keystore'
+      - name: Assemble fork.29 APK
+        working-directory: android
+        env:
+          KAV_DEBUG_KEYSTORE: ${{ runner.temp }}/debug.keystore
+        run: ./gradlew :app:assembleDebug -PkavDevId=dev -PkavVersionName=5.3-fork.29 --console=plain
+      - name: Push the candidate
+        run: git push origin HEAD:fork29-candidate
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: |
+            fork.28 (Noam's 5.3 merged in) plus one manifest line: Kav now appears on Android's
+            "Display over other apps" screen (declares SYSTEM_ALERT_WINDOW). No overlay is drawn
+            yet; the permission is only declared so it can be allowed there.
+            Not tried on a phone yet. Installs over the previous fork build (same package and key).
+        run: |
+          gh release create v5.3-fork.29 android/app/build/outputs/apk/debug/app-debug.apk -R o29mxuhta/Kav --prerelease --target fork29-candidate --title 'Kav-Dev 5.3-fork.29' --notes '$NOTES'
