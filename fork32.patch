@@ -1,0 +1,166 @@
+From a547a44ac2c8091f4b3684ab770852215aea0329 Mon Sep 17 00:00:00 2001
+From: o29mxuhta <hassonipulus@protonmail.ch>
+Date: Sun, 6 Dec 2026 16:44:02 +0200
+Subject: [PATCH] Home reorder: the row shows with the new look only, the sheet
+ can't crash
+
+The Arrange-home-cards row and its sheet belong to the new Home; under the old look the row crashed the app. The row
+now shows only when the new look is on. The sheet itself is hardened: the kept order, the extensions list and a card's
+name are prepared inside runCatching with a quiet note in place of the list on failure, and a drag that goes wrong
+stops instead of throwing. Also restores the kavVersionName build property the 5.3 merge dropped.
+---
+ android/app/build.gradle.kts                  |  2 +-
+ .../main/java/uk/noammm/kav/ui/HomeOrder.kt   | 68 ++++++++++++-------
+ .../main/java/uk/noammm/kav/ui/Settings.kt    | 19 +++---
+ 3 files changed, 55 insertions(+), 34 deletions(-)
+
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index 4508399..1045ca9 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -32,7 +32,7 @@ android {
+         minSdk = 26
+         targetSdk = 35
+         versionCode = 54
+-        versionName = "5.3"
++        versionName = (project.findProperty("kavVersionName") as String?)?.takeIf { it.isNotBlank() } ?: "5.3"
+         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+         // MapLibre's renderer is native code. Every phone Kav can reach is arm64;
+         // x86_64 stays so the release APK still installs on the emulator.
+diff --git a/android/app/src/main/java/uk/noammm/kav/ui/HomeOrder.kt b/android/app/src/main/java/uk/noammm/kav/ui/HomeOrder.kt
+index ba58207..334ce39 100644
+--- a/android/app/src/main/java/uk/noammm/kav/ui/HomeOrder.kt
++++ b/android/app/src/main/java/uk/noammm/kav/ui/HomeOrder.kt
+@@ -102,18 +102,34 @@ internal object HomeOrder {
+ }
+ 
+ // The reorder sheet, from Settings > Look > Home: a row per card, dragged by its handle; the row floats over the rest
+-// and swaps with the row whose middle it passes, and every swap is saved at once.
++// and swaps with the row whose middle it passes, and every swap is saved at once. Anything odd opening it - the kept
++// order, the extensions list, a card's name - shows a quiet note instead of crashing the app, and a drag that goes
++// wrong just stops.
+ @Composable
+ internal fun HomeOrderSheet(onDismiss: () -> Unit) {
+     val ctx = LocalContext.current
+-    HomeOrder.load(ctx)
+-    val homeExt = homeSlotIds()
++    val prep = runCatching {
++        HomeOrder.load(ctx)
++        homeSlotIds().also { HomeOrder.effective(it) }
++    }
+     BottomSheet(onDismiss, scrolls = true) { close ->
+         SheetHeader(
+             T("Arrange home cards", "סידור כרטיסי הבית"), { close(onDismiss) },
+             subtitle = T("Drag a card by its handle to move it", "גררו כרטיס מהידית כדי להזיז אותו"),
+         )
+-        val order = HomeOrder.effective(homeExt)
++        if (prep.isFailure) {
++            Text(
++                T("The order couldn't open right now", "אי אפשר לפתוח את הסידור כרגע"),
++                style = K.type.body, color = K.text, modifier = Modifier.padding(K.gap4),
++            )
++            Text(
++                prep.exceptionOrNull()?.toString().orEmpty(),
++                style = K.type.subhead, color = K.textSecondary, modifier = Modifier.padding(K.gap4),
++            )
++            return@BottomSheet
++        }
++        val homeExt = prep.getOrThrow()
++        val order = runCatching { HomeOrder.effective(homeExt) }.getOrElse { HomeOrder.defaults(homeExt) }
+         var dragging by remember { mutableStateOf<String?>(null) }
+         var dragOffset by remember { mutableFloatStateOf(0f) }
+         // A row's measured height: rows with a subtitle are taller, and the swap lines are their middles.
+@@ -123,7 +139,7 @@ internal fun HomeOrderSheet(onDismiss: () -> Unit) {
+                 row {
+                     val held = dragging == id
+                     ListRow(
+-                        HomeOrder.name(id),
++                        runCatching { HomeOrder.name(id) }.getOrDefault(id.removePrefix("ext:")),
+                         subtitle = if (id.startsWith("ext:")) T("Extension", "תוסף") else null,
+                         chevron = false,
+                         modifier = Modifier
+@@ -137,30 +153,32 @@ internal fun HomeOrderSheet(onDismiss: () -> Unit) {
+                                 tint = K.textSecondary,
+                                 modifier = Modifier.padding(K.gap2).pointerInput(id) {
+                                     detectDragGestures(
+-                                        onDragStart = { dragging = id; dragOffset = 0f },
++                                        onDragStart = { runCatching { dragging = id; dragOffset = 0f } },
+                                         onDrag = { change, amount ->
+-                                            change.consume()
+-                                            dragOffset += amount.y
+-                                            val cur = HomeOrder.effective(homeExt)
+-                                            val i = cur.indexOf(id)
+-                                            if (i < 0) return@detectDragGestures
+-                                            val myH = heights[id] ?: return@detectDragGestures
+-                                            if (dragOffset > 0 && i < cur.lastIndex) {
+-                                                val nextH = heights[cur[i + 1]] ?: return@detectDragGestures
+-                                                if (dragOffset > (myH + nextH) / 2f) {
+-                                                    HomeOrder.move(ctx, homeExt, id, +1)
+-                                                    dragOffset -= nextH
+-                                                }
+-                                            } else if (dragOffset < 0 && i > 0) {
+-                                                val prevH = heights[cur[i - 1]] ?: return@detectDragGestures
+-                                                if (-dragOffset > (myH + prevH) / 2f) {
+-                                                    HomeOrder.move(ctx, homeExt, id, -1)
+-                                                    dragOffset += prevH
++                                            runCatching {
++                                                change.consume()
++                                                dragOffset += amount.y
++                                                val cur = HomeOrder.effective(homeExt)
++                                                val i = cur.indexOf(id)
++                                                if (i < 0) return@runCatching
++                                                val myH = heights[id] ?: return@runCatching
++                                                if (dragOffset > 0 && i < cur.lastIndex) {
++                                                    val nextH = heights[cur[i + 1]] ?: return@runCatching
++                                                    if (dragOffset > (myH + nextH) / 2f) {
++                                                        HomeOrder.move(ctx, homeExt, id, +1)
++                                                        dragOffset -= nextH
++                                                    }
++                                                } else if (dragOffset < 0 && i > 0) {
++                                                    val prevH = heights[cur[i - 1]] ?: return@runCatching
++                                                    if (-dragOffset > (myH + prevH) / 2f) {
++                                                        HomeOrder.move(ctx, homeExt, id, -1)
++                                                        dragOffset += prevH
++                                                    }
+                                                 }
+                                             }
+                                         },
+-                                        onDragEnd = { dragging = null; dragOffset = 0f },
+-                                        onDragCancel = { dragging = null; dragOffset = 0f },
++                                        onDragEnd = { runCatching { dragging = null; dragOffset = 0f } },
++                                        onDragCancel = { runCatching { dragging = null; dragOffset = 0f } },
+                                     )
+                                 },
+                             )
+diff --git a/android/app/src/main/java/uk/noammm/kav/ui/Settings.kt b/android/app/src/main/java/uk/noammm/kav/ui/Settings.kt
+index 4a4f6d6..45b4d01 100644
+--- a/android/app/src/main/java/uk/noammm/kav/ui/Settings.kt
++++ b/android/app/src/main/java/uk/noammm/kav/ui/Settings.kt
+@@ -164,14 +164,17 @@ fun SettingsScreen(model: KavModel, active: Boolean = true, onClose: () -> Unit)
+                     onSelect = { i -> OldHome.load(ctx); OldHome.set(ctx, i == 1) },
+                 )
+             }
+-            // The order of Home's cards, extensions' cards their own rows (fork; ImNoammm/Kav issue #190). The new look.
+-            var reorder by remember { mutableStateOf(false) }
+-            ListRow(
+-                T("Arrange home cards", "סידור כרטיסי הבית"),
+-                subtitle = T("What comes first, including extensions' cards", "מה מופיע קודם, כולל כרטיסים של תוספים"),
+-                onClick = { reorder = true },
+-            )
+-            if (reorder) HomeOrderSheet { reorder = false }
++            // The order of Home's cards, extensions' cards their own rows (fork; ImNoammm/Kav issue #190). The new
++            // look only: the old look keeps its fixed order (Home.kt).
++            if (!OldHome.on) {
++                var reorder by remember { mutableStateOf(false) }
++                ListRow(
++                    T("Arrange home cards", "סידור כרטיסי הבית"),
++                    subtitle = T("What comes first, including extensions' cards", "מה מופיע קודם, כולל כרטיסים של תוספים"),
++                    onClick = { reorder = true },
++                )
++                if (reorder) HomeOrderSheet { reorder = false }
++            }
+             Sub(T("Color", "צבע"))
+             AccentPicker { Prefs.setAccent(ctx, it.toArgb()) }
+             LineBadgeChoice()
+-- 
+2.34.1
