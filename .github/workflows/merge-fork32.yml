@@ -1,0 +1,25 @@
+name: Merge home-order-look into main
+
+on:
+  push:
+    branches: ['build/fork32-merge']
+
+permissions:
+  contents: write
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fast-forward main to fix/home-order-look
+        run: |
+          set -ex
+          git config user.name o29mxuhta
+          git config user.email hassonipulus@protonmail.ch
+          git checkout main
+          git merge --ff-only origin/fix/home-order-look
+          git log --oneline -3
+          git push origin main
