@@ -58,22 +58,17 @@ fun PipOverlay(model: KavModel) {
                 // When the bus leaves your stop, or gets you to yours, in the search results' colours for that time.
                 val due = n.due?.let { depColour(it) }
                 Column(Modifier.weight(1f)) {
+                    // The due time ("in 3 min") is already the chip on the right: drop it from the title here.
+                    val title = n.dueText.takeIf { it.isNotEmpty() && n.title.endsWith(" · $it") }
+                        ?.let { n.title.removeSuffix(" · $it") } ?: n.title
                     LiveText(
-                        buildAnnotatedString {
-                            append(n.title)
-                            val at = when {
-                                due == null || n.dueText.isEmpty() -> -1
-                                n.title.startsWith(n.dueText) -> 0
-                                else -> n.title.lastIndexOf(n.dueText)
-                            }
-                            if (at >= 0 && due != null) addStyle(SpanStyle(color = due), at, at + n.dueText.length)
-                        },
+                        buildAnnotatedString { append(title) },
                         style = K.type.subhead.copy(color = K.text, fontWeight = FontWeight.SemiBold),
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
+                    FitText(
                         listOf(n.text, n.arrive).filter { it.isNotBlank() }.joinToString(" · "),
-                        style = K.type.caption, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = K.type.caption,
                     )
                 }
                 if (n.chip.isNotBlank()) LiveText(
@@ -126,4 +121,14 @@ private fun TripBar(n: TripNotice) {
             dstSize = IntSize(t.roundToInt(), t.roundToInt()),
         )
     }
+}
+
+// One line that shrinks until all of it fits, never cut with an ellipsis.
+@Composable
+private fun FitText(text: String, style: androidx.compose.ui.text.TextStyle) {
+    var scale by remember(text) { mutableFloatStateOf(1f) }
+    Text(
+        text, style = style.copy(fontSize = style.fontSize * scale), maxLines = 1, softWrap = false,
+        onTextLayout = { if (it.hasVisualOverflow && scale > 0.4f) scale *= 0.92f },
+    )
 }
