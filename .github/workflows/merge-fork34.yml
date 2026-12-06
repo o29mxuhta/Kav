@@ -1,0 +1,25 @@
+name: Merge home-order-sheet-host into main
+
+on:
+  push:
+    branches: ['build/fork34-merge']
+
+permissions:
+  contents: write
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fast-forward main to fix/home-order-sheet-host
+        run: |
+          set -ex
+          git config user.name o29mxuhta
+          git config user.email hassonipulus@protonmail.ch
+          git checkout main
+          git merge --ff-only origin/fix/home-order-sheet-host
+          git log --oneline -3
+          git push origin main
