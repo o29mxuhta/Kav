@@ -221,6 +221,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        uk.noammm.kav.ui.CrashTrace.install(this)
         if (savedInstanceState == null && uk.noammm.kav.ext.SafeStart.take(this, intent)) return
         Openings.count++
         if (savedInstanceState == null) Openings.popups++
@@ -410,7 +411,7 @@ class MainActivity : ComponentActivity() {
             KavTheme {
                 CompositionLocalProvider(
                     LocalLayoutDirection provides if (T.rtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
-                ) { LanguageSwitch { ServiceAlerts { Root() } } }
+                ) { LanguageSwitch { ServiceAlerts { uk.noammm.kav.ui.CrashTraceOffer { Root() } } } }
             }
         }
     }
