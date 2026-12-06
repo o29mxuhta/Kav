@@ -1,0 +1,55 @@
+From e65c96cd630d4932ee2887b199b679e47f246277 Mon Sep 17 00:00:00 2001
+From: Instinct Agent <agent@instinct.com>
+Date: Sun, 6 Dec 2026 17:28:54 +0200
+Subject: [PATCH] Home reorder: host the sheet beside the other sheets, not
+ inside the scrolling page
+
+The Look page's content is a verticalScroll Column; composing the sheet's
+BottomSheet(scrolls = true) inside it measured its scroll with infinite
+max height and threw IllegalStateException at layout (Gil's fork.33 trace).
+The row stays where it was; the sheet now opens at the settings screen's
+top level, like the parts' own sheets. Crash was there since fork.30.
+---
+ android/app/src/main/java/uk/noammm/kav/ui/Settings.kt | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/android/app/src/main/java/uk/noammm/kav/ui/Settings.kt b/android/app/src/main/java/uk/noammm/kav/ui/Settings.kt
+index 45b4d01..35b4ca0 100644
+--- a/android/app/src/main/java/uk/noammm/kav/ui/Settings.kt
++++ b/android/app/src/main/java/uk/noammm/kav/ui/Settings.kt
+@@ -101,7 +101,10 @@ fun SettingsScreen(model: KavModel, active: Boolean = true, onClose: () -> Unit)
+ 
+     // Each part is a row saying what it's set to, and opens on its own page.
+     var page by rememberSaveable { mutableStateOf<String?>(null) }
+-    LaunchedEffect(active) { if (!active) { page = null; choosing = false } }
++    // The Home-cards order sheet (fork; ImNoammm/Kav issue #190): opened from the Look page, hosted beside the other
++    // sheets below. Inside the page's scrolling Column its own scroll had no height to measure against and crashed.
++    var reorder by remember { mutableStateOf(false) }
++    LaunchedEffect(active) { if (!active) { page = null; choosing = false; reorder = false } }
+     LaunchedEffect(SettingsNav.wanted) { SettingsNav.wanted?.let { page = it; SettingsNav.wanted = null } }
+     androidx.activity.compose.BackHandler(page != null) { page = null }
+     // The header's Back is the phone's: a page that has gone a step in (Extensions, to a source or an extension) steps out first.
+@@ -167,13 +170,11 @@ fun SettingsScreen(model: KavModel, active: Boolean = true, onClose: () -> Unit)
+             // The order of Home's cards, extensions' cards their own rows (fork; ImNoammm/Kav issue #190). The new
+             // look only: the old look keeps its fixed order (Home.kt).
+             if (!OldHome.on) {
+-                var reorder by remember { mutableStateOf(false) }
+                 ListRow(
+                     T("Arrange home cards", "סידור כרטיסי הבית"),
+                     subtitle = T("What comes first, including extensions' cards", "מה מופיע קודם, כולל כרטיסים של תוספים"),
+                     onClick = { reorder = true },
+                 )
+-                if (reorder) HomeOrderSheet { reorder = false }
+             }
+             Sub(T("Color", "צבע"))
+             AccentPicker { Prefs.setAccent(ctx, it.toArgb()) }
+@@ -315,6 +316,7 @@ fun SettingsScreen(model: KavModel, active: Boolean = true, onClose: () -> Unit)
+             KavPart("settings.page.${open.id}", open.id to open.title, about) { Column(content = open.content) }
+         }
+     }
++    if (reorder && !OldHome.on) HomeOrderSheet { reorder = false }
+     SeenPlacePicker(model, choosing) { choosing = false }
+     }
+ }
+-- 
+2.34.1
