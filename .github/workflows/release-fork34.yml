@@ -1,0 +1,62 @@
+name: Build fork 34
+
+on:
+  push:
+    branches: ['build/fork34-release']
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Fork version code 79 over fork.34's 78
+        run: |
+          set -ex
+          F=android/app/build.gradle.kts
+          grep -n 'versionCode' $F | head -2
+          sed -i 's/versionCode = 54$/versionCode = 79/' $F
+          grep -n 'versionCode' $F | head -2
+          grep -q 'versionCode = 79' $F
+          grep -q 'KAV_DEBUG_KEYSTORE' $F
+          grep -q 'kavVersionName' $F
+          git config user.name o29mxuhta
+          git config user.email hassonipulus@protonmail.ch
+          git add -A android
+          git commit -m 'Fork 5.3-fork.34: versionCode 79'
+      - name: Fixed signing key
+        env:
+          KS: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          test -n "$KS"
+          echo "$KS" | base64 -d > "$RUNNER_TEMP/debug.keystore"
+      - name: Assemble fork.34 APK
+        working-directory: android
+        env:
+          KAV_DEBUG_KEYSTORE: ${{ runner.temp }}/debug.keystore
+        run: ./gradlew :app:assembleDebug -PkavDevId=dev -PkavVersionName=5.3-fork.34 --console=plain
+      - name: Push the candidate
+        run: git push --force origin HEAD:fork34-candidate
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: |
+            The arrange-home-cards sheet no longer crashes: it was opening inside
+            Settings' scrolling page, where its own scroll had no height to measure
+            against - the IllegalStateException in the fork.33 crash report. It now
+            opens the way Kav's own sheets do.
+            fork.33's updater fix and crash report stay in.
+            Signed with the fork's fixed key: installs over fork.29 and later fork builds.
+            Not tried on a phone yet.
+        run: |
+          gh release delete v5.3-fork.34 -R o29mxuhta/Kav --cleanup-tag -y || true
+          gh release create v5.3-fork.34 android/app/build/outputs/apk/debug/app-debug.apk -R o29mxuhta/Kav --prerelease --target fork34-candidate --title "Kav-Dev 5.3-fork.34" --notes "$NOTES"
