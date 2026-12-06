@@ -19,12 +19,13 @@ jobs:
           set -ex
           git config user.name o29mxuhta
           git config user.email hassonipulus@protonmail.ch
+          cp pr1.patch pr2.patch "$RUNNER_TEMP/"
           git fetch https://github.com/ImNoammm/Kav.git main
           git checkout -b pr/home-reorder FETCH_HEAD
-          git am < pr1.patch
+          git am < "$RUNNER_TEMP/pr1.patch"
           git log --oneline -3
           git push -f origin pr/home-reorder
           git checkout -b pr/issue-167 FETCH_HEAD
-          git am < pr2.patch
+          git am < "$RUNNER_TEMP/pr2.patch"
           git log --oneline -2
           git push -f origin pr/issue-167
