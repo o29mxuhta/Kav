@@ -1,0 +1,67 @@
+name: Build fork 32
+
+on:
+  push:
+    branches: ['build/fork32-release']
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Fork version code 77 over fork.31's 76
+        run: |
+          set -ex
+          F=android/app/build.gradle.kts
+          grep -n 'versionCode' $F | head -2
+          sed -i 's/versionCode = 54$/versionCode = 77/' $F
+          grep -n 'versionCode' $F | head -2
+          grep -q 'versionCode = 77' $F
+          grep -q 'KAV_DEBUG_KEYSTORE' $F
+          grep -q 'kavVersionName' $F
+          git config user.name o29mxuhta
+          git config user.email hassonipulus@protonmail.ch
+          git add -A android
+          git commit -m 'Fork 5.3-fork.32: versionCode 77'
+      - name: Fixed signing key
+        env:
+          KS: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          test -n "$KS"
+          echo "$KS" | base64 -d > "$RUNNER_TEMP/debug.keystore"
+      - name: Assemble fork.32 APK
+        working-directory: android
+        env:
+          KAV_DEBUG_KEYSTORE: ${{ runner.temp }}/debug.keystore
+        run: ./gradlew :app:assembleDebug -PkavDevId=dev -PkavVersionName=5.3-fork.32 --console=plain
+      - name: Push the candidate
+        run: git push --force origin HEAD:fork32-candidate
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: |
+            fork.31 plus:
+            - Settings > Look > Home: the "Arrange home cards" row shows only with the
+            new look. Under the old look the sheet crashed the app; the old look keeps
+            its fixed order, so the row is hidden there.
+            - The sheet itself is hardened: anything odd opening it (the kept order,
+            the extensions list, a card's name) shows a quiet note instead of
+            crashing, and a drag that goes wrong just stops.
+            - The version shows "5.3-fork.32" again (the 5.3 merge had dropped the
+            fork's version-name hook, so fork.31 showed plain "5.3").
+            Signed with the fork's fixed key: installs over fork.29 and the fixed
+            fork.31.
+            Not tried on a phone yet.
+        run: |
+          gh release delete v5.3-fork.32 -R o29mxuhta/Kav --cleanup-tag -y || true
+          gh release create v5.3-fork.32 android/app/build/outputs/apk/debug/app-debug.apk -R o29mxuhta/Kav --prerelease --target fork32-candidate --title "Kav-Dev 5.3-fork.32" --notes "$NOTES"
