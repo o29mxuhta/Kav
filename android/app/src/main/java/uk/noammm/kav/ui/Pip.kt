@@ -69,11 +69,12 @@ fun PipOverlay(model: KavModel) {
                         else -> n.title
                     }
                     FitText(title, style = K.type.subhead.copy(color = K.text, fontWeight = FontWeight.SemiBold), min = 0.7f)
+                    // Riding: just the stops left and the arrival. Other steps keep their own line, without "Live".
                     val live = T(" · Live", " · בזמן אמת")
+                    val stops = n.text.split(" · ").firstOrNull { Regex("stops? left|^עוד .*תחנ").containsMatchIn(it) }
                     FitText(
-                        listOf(n.text.replace(live, ""), n.arrive)
-                            .filter { it.isNotBlank() }.joinToString(" · "),
-                        style = K.type.caption.copy(fontSize = 13.sp), min = 0.75f,
+                        listOf(stops ?: n.text.replace(live, ""), n.arrive).filter { it.isNotBlank() }.joinToString(" · "),
+                        style = K.type.caption.copy(fontSize = 15.sp), min = 0.9f,
                     )
                 }
                 if (n.chip.isNotBlank()) LiveText(
