@@ -102,18 +102,34 @@ internal object HomeOrder {
 }
 
 // The reorder sheet, from Settings > Look > Home: a row per card, dragged by its handle; the row floats over the rest
-// and swaps with the row whose middle it passes, and every swap is saved at once.
+// and swaps with the row whose middle it passes, and every swap is saved at once. Anything odd opening it - the kept
+// order, the extensions list, a card's name - shows a quiet note instead of crashing the app, and a drag that goes
+// wrong just stops.
 @Composable
 internal fun HomeOrderSheet(onDismiss: () -> Unit) {
     val ctx = LocalContext.current
-    HomeOrder.load(ctx)
-    val homeExt = homeSlotIds()
+    val prep = runCatching {
+        HomeOrder.load(ctx)
+        homeSlotIds().also { HomeOrder.effective(it) }
+    }
     BottomSheet(onDismiss, scrolls = true) { close ->
         SheetHeader(
             T("Arrange home cards", "סידור כרטיסי הבית"), { close(onDismiss) },
             subtitle = T("Drag a card by its handle to move it", "גררו כרטיס מהידית כדי להזיז אותו"),
         )
-        val order = HomeOrder.effective(homeExt)
+        if (prep.isFailure) {
+            Text(
+                T("The order couldn't open right now", "אי אפשר לפתוח את הסידור כרגע"),
+                style = K.type.body, color = K.text, modifier = Modifier.padding(K.gap4),
+            )
+            Text(
+                prep.exceptionOrNull()?.toString().orEmpty(),
+                style = K.type.subhead, color = K.textSecondary, modifier = Modifier.padding(K.gap4),
+            )
+            return@BottomSheet
+        }
+        val homeExt = prep.getOrThrow()
+        val order = runCatching { HomeOrder.effective(homeExt) }.getOrElse { HomeOrder.defaults(homeExt) }
         var dragging by remember { mutableStateOf<String?>(null) }
         var dragOffset by remember { mutableFloatStateOf(0f) }
         // A row's measured height: rows with a subtitle are taller, and the swap lines are their middles.
@@ -123,7 +139,7 @@ internal fun HomeOrderSheet(onDismiss: () -> Unit) {
                 row {
                     val held = dragging == id
                     ListRow(
-                        HomeOrder.name(id),
+                        runCatching { HomeOrder.name(id) }.getOrDefault(id.removePrefix("ext:")),
                         subtitle = if (id.startsWith("ext:")) T("Extension", "תוסף") else null,
                         chevron = false,
                         modifier = Modifier
@@ -137,30 +153,32 @@ internal fun HomeOrderSheet(onDismiss: () -> Unit) {
                                 tint = K.textSecondary,
                                 modifier = Modifier.padding(K.gap2).pointerInput(id) {
                                     detectDragGestures(
-                                        onDragStart = { dragging = id; dragOffset = 0f },
+                                        onDragStart = { runCatching { dragging = id; dragOffset = 0f } },
                                         onDrag = { change, amount ->
-                                            change.consume()
-                                            dragOffset += amount.y
-                                            val cur = HomeOrder.effective(homeExt)
-                                            val i = cur.indexOf(id)
-                                            if (i < 0) return@detectDragGestures
-                                            val myH = heights[id] ?: return@detectDragGestures
-                                            if (dragOffset > 0 && i < cur.lastIndex) {
-                                                val nextH = heights[cur[i + 1]] ?: return@detectDragGestures
-                                                if (dragOffset > (myH + nextH) / 2f) {
-                                                    HomeOrder.move(ctx, homeExt, id, +1)
-                                                    dragOffset -= nextH
-                                                }
-                                            } else if (dragOffset < 0 && i > 0) {
-                                                val prevH = heights[cur[i - 1]] ?: return@detectDragGestures
-                                                if (-dragOffset > (myH + prevH) / 2f) {
-                                                    HomeOrder.move(ctx, homeExt, id, -1)
-                                                    dragOffset += prevH
+                                            runCatching {
+                                                change.consume()
+                                                dragOffset += amount.y
+                                                val cur = HomeOrder.effective(homeExt)
+                                                val i = cur.indexOf(id)
+                                                if (i < 0) return@runCatching
+                                                val myH = heights[id] ?: return@runCatching
+                                                if (dragOffset > 0 && i < cur.lastIndex) {
+                                                    val nextH = heights[cur[i + 1]] ?: return@runCatching
+                                                    if (dragOffset > (myH + nextH) / 2f) {
+                                                        HomeOrder.move(ctx, homeExt, id, +1)
+                                                        dragOffset -= nextH
+                                                    }
+                                                } else if (dragOffset < 0 && i > 0) {
+                                                    val prevH = heights[cur[i - 1]] ?: return@runCatching
+                                                    if (-dragOffset > (myH + prevH) / 2f) {
+                                                        HomeOrder.move(ctx, homeExt, id, -1)
+                                                        dragOffset += prevH
+                                                    }
                                                 }
                                             }
                                         },
-                                        onDragEnd = { dragging = null; dragOffset = 0f },
-                                        onDragCancel = { dragging = null; dragOffset = 0f },
+                                        onDragEnd = { runCatching { dragging = null; dragOffset = 0f } },
+                                        onDragCancel = { runCatching { dragging = null; dragOffset = 0f } },
                                     )
                                 },
                             )
