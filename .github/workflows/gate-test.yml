@@ -1,0 +1,65 @@
+name: Gate test
+
+on:
+  push:
+    branches: ['test/gate']
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Write the gate script and fetch fork.38
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -ex
+          mkdir -p $RUNNER_TEMP/g && cd $RUNNER_TEMP/g
+          echo 'IyEvdXNyL2Jpbi9lbnYgcHl0aG9uMwoiIiJGb3JrIHJlbGVhc2UgZ2F0ZS4gRm9yayBvbmx5OiBuZXZlciBwYXJ0IG9mIGEgUFIgdG8gTm9hbS4KCnVzYWdlOiBjaGVjay5weSBBUEsgVkVSU0lPTl9OQU1FIFZFUlNJT05fQ09ERSBbUFJFVklPVVNfUkVMRUFTRV9UQUdfVE9fQ09NUEFSRXwtXSBbU09VUkNFX0RJUl0KCkZhaWxzIChleGl0IDEpIHVubGVzczoKIDEuIHRoZSBBUEsncyBzaWduaW5nIGNlcnRpZmljYXRlIGlzIHRoZSBmb3JrJ3Mga25vd24tZ29vZCBvbmUgKGFuIEFQSyBzaWduZWQgYnkgYW55dGhpbmcgZWxzZSB3aWxsIG5vdCBpbnN0YWxsIG92ZXIKICAgIHRoZSBmb3JrIGJ1aWxkcyBvbiBhIHBob25lOiBpdCBmb3JjZXMgYSBjbGVhbiBpbnN0YWxsKSwKIDIuIHBhY2thZ2UgaWQsIHZlcnNpb24gbmFtZSBhbmQgdmVyc2lvbiBjb2RlIGFyZSB3aGF0IHRoaXMgcmVsZWFzZSBzYXlzLCBhbmQgdGhlIHZlcnNpb24gY29kZSBpcyBoaWdoZXIgdGhhbiB0aGUgbGFzdAogICAgZm9yayByZWxlYXNlJ3MsCiAzLiB0aGUgaW4tYXBwIHVwZGF0ZXIgc3RpbGwgcmVhZHMgdGhlIGZvcmsncyBvd24gcmVsZWFzZXMgKHByZXJlbGVhc2VzIGluY2x1ZGVkKSBhbmQgdGhlICItZm9yay4iIHRhZyBmaWx0ZXIuCiIiIgppbXBvcnQgZ2xvYiwganNvbiwgb3MsIHJlLCBzdWJwcm9jZXNzLCBzeXMsIHVybGxpYi5yZXF1ZXN0LCB0ZW1wZmlsZQoKIyBTSEEtMjU2IG9mIHRoZSBzaWduaW5nIGNlcnRpZmljYXRlIG9mIGZvcmsuMzQsIC4zNyBhbmQgLjM4ICh0aGUgZm9yaydzIGZpeGVkIGtleSwgREVCVUdfS0VZU1RPUkVfQjY0KS4gQ2hhbmdlIGl0IG9ubHkKIyBvbiBwdXJwb3NlLCB3aXRoIEdpbDogYSBuZXcga2V5IG1lYW5zIGV2ZXJ5IGluc3RhbGxlZCBmb3JrIGhhcyB0byBiZSByZW1vdmVkIGFuZCBpbnN0YWxsZWQgYWdhaW4uCktOT1dOX0dPT0RfU0lHTkVSID0gIjE4NzM4M2MzNzMxOTZmMTQxMDUyMTk1MzMxMWNiNjEzZTNkY2ZlNzRhZTZhN2E3ZjU1Y2FlNzM3MzQ0NGRlOTAiClBBQ0tBR0UgPSAidWsubm9hbW1tLmthdi5kZXYiCkZPUktfUkVMRUFTRVMgPSAibzI5bXh1aHRhL0thdiIKCgpkZWYgYnVpbGRfdG9vbChuYW1lKToKICAgIGJhc2UgPSBvcy5wYXRoLmpvaW4ob3MuZW52aXJvbi5nZXQoIkFORFJPSURfSE9NRSIsICIvdXNyL2xvY2FsL2xpYi9hbmRyb2lkL3NkayIpLCAiYnVpbGQtdG9vbHMiKQogICAgdG9vbHMgPSBzb3J0ZWQoZ2xvYi5nbG9iKG9zLnBhdGguam9pbihiYXNlLCAiKiIpKSwKICAgICAgICAgICAgICAgICAgIGtleT1sYW1iZGEgcDogW2ludCh4KSBpZiB4LmlzZGlnaXQoKSBlbHNlIDAgZm9yIHggaW4gcmUuc3BsaXQociJbLi1dIiwgb3MucGF0aC5iYXNlbmFtZShwKSldKQogICAgaWYgbm90IHRvb2xzOgogICAgICAgIHJhaXNlIFN5c3RlbUV4aXQobmFtZSArICIgbm90IGZvdW5kIChBTkRST0lEX0hPTUUvYnVpbGQtdG9vbHMpIikKICAgIHJldHVybiBvcy5wYXRoLmpvaW4odG9vbHNbLTFdLCBuYW1lKQoKCmRlZiBzaWduZXJfc2hhMjU2KHBhdGgpOgogICAgIiIiUnVucyBhcGtzaWduZXIgdmVyaWZ5IG9uIHRoaXMgZXhhY3QgZmlsZTogaXQgbXVzdCBzdWNjZWVkICh0aGUgc2lnbmF0dXJlIHJlYWxseSB2ZXJpZmllcyksIHRoZW4gcmV0dXJucyB0aGUKICAgIHNpZ25lciBjZXJ0aWZpY2F0ZSBTSEEtMjU2KHMpIGl0IHJlcG9ydHMuIiIiCiAgICByID0gc3VicHJvY2Vzcy5ydW4oW2J1aWxkX3Rvb2woImFwa3NpZ25lciIpLCAidmVyaWZ5IiwgIi0tdmVyYm9zZSIsICItLXByaW50LWNlcnRzIiwgcGF0aF0sIGNhcHR1cmVfb3V0cHV0PVRydWUsIHRleHQ9VHJ1ZSkKICAgIHByaW50KHIuc3Rkb3V0LnN0cmlwKCkpCiAgICBpZiByLnJldHVybmNvZGUgIT0gMDoKICAgICAgICByYWlzZSBTeXN0ZW1FeGl0KCJhcGtzaWduZXIgdmVyaWZ5IEZBSUxFRDogIiArIChyLnN0ZGVyci5zdHJpcCgpIG9yIHIuc3Rkb3V0LnN0cmlwKCkpWzo0MDBdKQogICAgaWYgbm90IHJlLnNlYXJjaChyIlZlcmlmaWVkIHVzaW5nIHZbMjNdKFwuXGQpPyBzY2hlbWUgXChBUEsgU2lnbmF0dXJlIFNjaGVtZSB2WzIzXShcLlxkKT9cKTogdHJ1ZSIsIHIuc3Rkb3V0KToKICAgICAgICByYWlzZSBTeXN0ZW1FeGl0KCJBUEsgaXMgbm90IHZlcmlmaWVkIGJ5IGEgdjIvdjMgc2lnbmF0dXJlIHNjaGVtZSIpCiAgICBmb3VuZCA9IHJlLmZpbmRhbGwociJjZXJ0aWZpY2F0ZSBTSEEtMjU2IGRpZ2VzdDogKFswLTlhLWZdezY0fSkiLCByLnN0ZG91dCkKICAgIGlmIG5vdCBmb3VuZDoKICAgICAgICByYWlzZSBTeXN0ZW1FeGl0KCJhcGtzaWduZXIgcmVwb3J0ZWQgbm8gc2lnbmVyIGNlcnRpZmljYXRlIikKICAgIHJldHVybiBzb3J0ZWQoc2V0KGZvdW5kKSkKCgpkZWYgYmFkZ2luZyhwYXRoKToKICAgIG91dCA9IHN1YnByb2Nlc3MucnVuKFtidWlsZF90b29sKCJhYXB0MiIpLCAiZHVtcCIsICJiYWRnaW5nIiwgcGF0aF0sIGNhcHR1cmVfb3V0cHV0PVRydWUsIHRleHQ9VHJ1ZSwgY2hlY2s9VHJ1ZSkuc3Rkb3V0CiAgICBtID0gcmUuc2VhcmNoKHIicGFja2FnZTogbmFtZT0nKFteJ10qKScgdmVyc2lvbkNvZGU9JyhcZCspJyB2ZXJzaW9uTmFtZT0nKFteJ10qKSciLCBvdXQpCiAgICBpZiBub3QgbToKICAgICAgICByYWlzZSBTeXN0ZW1FeGl0KCJjYW5ub3QgcmVhZCBwYWNrYWdlL3ZlcnNpb24gZnJvbSB0aGUgQVBLIikKICAgIHJldHVybiBtLmdyb3VwKDEpLCBpbnQobS5ncm91cCgyKSksIG0uZ3JvdXAoMykKCgpkZWYgcHJldmlvdXNfY29kZShjdXJyZW50X3RhZyk6CiAgICByZXEgPSB1cmxsaWIucmVxdWVzdC5SZXF1ZXN0KGYiaHR0cHM6Ly9hcGkuZ2l0aHViLmNvbS9yZXBvcy97Rk9SS19SRUxFQVNFU30vcmVsZWFzZXM/cGVyX3BhZ2U9MzAiLAogICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICBoZWFkZXJzPXsiQWNjZXB0IjogImFwcGxpY2F0aW9uL3ZuZC5naXRodWIranNvbiIsICJVc2VyLUFnZW50IjogImZvcmstZ3VhcmQiLCAqKih7IkF1dGhvcml6YXRpb24iOiAiQmVhcmVyICIgKyBvcy5lbnZpcm9uWyJHSVRIVUJfVE9LRU4iXX0gaWYgb3MuZW52aXJvbi5nZXQoIkdJVEhVQl9UT0tFTiIpIGVsc2Uge30pfSkKICAgIHJlbHMgPSBqc29uLmxvYWQodXJsbGliLnJlcXVlc3QudXJsb3BlbihyZXEpKQogICAgYmVzdCA9IE5vbmUKICAgIGZvciByIGluIHJlbHM6CiAgICAgICAgdCA9IHJbInRhZ19uYW1lIl0KICAgICAgICBpZiByLmdldCgiZHJhZnQiKSBvciAiLWZvcmsuIiBub3QgaW4gdCBvciB0ID09IGN1cnJlbnRfdGFnOgogICAgICAgICAgICBjb250aW51ZQogICAgICAgIGFwayA9IG5leHQoKGEgZm9yIGEgaW4gci5nZXQoImFzc2V0cyIsIFtdKSBpZiBhWyJuYW1lIl0uZW5kc3dpdGgoIi5hcGsiKSksIE5vbmUpCiAgICAgICAgaWYgbm90IGFwazoKICAgICAgICAgICAgY29udGludWUKICAgICAgICBuID0gaW50KHQucnNwbGl0KCItZm9yay4iLCAxKVsxXSkKICAgICAgICBpZiBiZXN0IGlzIE5vbmUgb3IgbiA+IGJlc3RbMF06CiAgICAgICAgICAgIGJlc3QgPSAobiwgdCwgYXBrWyJicm93c2VyX2Rvd25sb2FkX3VybCJdKQogICAgaWYgbm90IGJlc3Q6CiAgICAgICAgcmV0dXJuIE5vbmUsIE5vbmUKICAgIHRtcCA9IG9zLnBhdGguam9pbih0ZW1wZmlsZS5ta2R0ZW1wKCksICJwcmV2LmFwayIpCiAgICB1cmxsaWIucmVxdWVzdC51cmxyZXRyaWV2ZShiZXN0WzJdLCB0bXApCiAgICByZXR1cm4gYmVzdFsxXSwgYmFkZ2luZyh0bXApWzFdCgoKZGVmIG1haW4oKToKICAgIGFwaywgdm5hbWUsIHZjb2RlID0gc3lzLmFyZ3ZbMV0sIHN5cy5hcmd2WzJdLCBpbnQoc3lzLmFyZ3ZbM10pCiAgICBzcmMgPSBzeXMuYXJndls1XSBpZiBsZW4oc3lzLmFyZ3YpID4gNSBlbHNlICIuIgogICAgYmFkID0gW10KICAgIHNpZ25lcnMgPSBzaWduZXJfc2hhMjU2KGFwaykKICAgIHByaW50KCJzaWduZXI6Iiwgc2lnbmVycykKICAgIGlmIHNpZ25lcnMgIT0gW0tOT1dOX0dPT0RfU0lHTkVSXToKICAgICAgICBiYWQuYXBwZW5kKGYic2lnbmluZyBjZXJ0aWZpY2F0ZSB7c2lnbmVyc30gaXMgbm90IHRoZSBmb3JrJ3Mga25vd24tZ29vZCB7S05PV05fR09PRF9TSUdORVJ9IikKICAgIHBrZywgY29kZSwgbmFtZSA9IGJhZGdpbmcoYXBrKQogICAgcHJpbnQoInBhY2thZ2UvdmVyc2lvbjoiLCBwa2csIGNvZGUsIG5hbWUpCiAgICBpZiBwa2cgIT0gUEFDS0FHRToKICAgICAgICBiYWQuYXBwZW5kKGYicGFja2FnZSBpZCB7cGtnfSBpcyBub3Qge1BBQ0tBR0V9IikKICAgIGlmIG5hbWUgIT0gdm5hbWU6CiAgICAgICAgYmFkLmFwcGVuZChmInZlcnNpb24gbmFtZSB7bmFtZX0gaXMgbm90IHt2bmFtZX0iKQogICAgaWYgY29kZSAhPSB2Y29kZToKICAgICAgICBiYWQuYXBwZW5kKGYidmVyc2lvbiBjb2RlIHtjb2RlfSBpcyBub3Qge3Zjb2RlfSIpCiAgICB0YWcsIHByZXYgPSBwcmV2aW91c19jb2RlKCJ2IiArIHZuYW1lKQogICAgcHJpbnQoInByZXZpb3VzIGZvcmsgcmVsZWFzZToiLCB0YWcsIHByZXYpCiAgICBpZiBwcmV2IGlzIG5vdCBOb25lIGFuZCBjb2RlIDw9IHByZXY6CiAgICAgICAgYmFkLmFwcGVuZChmInZlcnNpb24gY29kZSB7Y29kZX0gaXMgbm90IGFib3ZlIHt0YWd9J3Mge3ByZXZ9IikKICAgIHVwZCA9IG9wZW4ob3MucGF0aC5qb2luKHNyYywgImFuZHJvaWQvYXBwL3NyYy9tYWluL2phdmEvdWsvbm9hbW1tL2thdi9kYXRhL1VwZGF0ZXMua3QiKSwgZW5jb2Rpbmc9InV0Zi04IikucmVhZCgpCiAgICBmb3IgbmVlZGxlLCB3aHkgaW4gWygnY29uc3QgdmFsIFVQREFURV9PV05FUiA9ICJvMjlteHVodGEiJywgInVwZGF0ZXIgb3duZXIgaXMgbm90IHRoZSBmb3JrJ3MiKSwKICAgICAgICAgICAgICAgICAgICAgICAgKCdjb25zdCB2YWwgVVBEQVRFX1JFUE8gPSAiS2F2IicsICJ1cGRhdGVyIHJlcG8gaXMgbm90IHRoZSBmb3JrJ3MiKSwKICAgICAgICAgICAgICAgICAgICAgICAgKCJyZWxlYXNlcz9wZXJfcGFnZT0iLCAidXBkYXRlciBubyBsb25nZXIgcmVhZHMgdGhlIHJlbGVhc2UgbGlzdCAocHJlcmVsZWFzZXMpIiksCiAgICAgICAgICAgICAgICAgICAgICAgICgnY29udGFpbnMoIi1mb3JrLiIpJywgJ3VwZGF0ZXIgbm8gbG9uZ2VyIGZpbHRlcnMgb24gIi1mb3JrLiIgdGFncycpXToKICAgICAgICBpZiBuZWVkbGUgbm90IGluIHVwZDoKICAgICAgICAgICAgYmFkLmFwcGVuZCh3aHkpCiAgICBpZiByZS5zZWFyY2gocidvcHRCb29sZWFuXCgicHJlcmVsZWFzZSJcKVwpXHMqY29udGludWUnLCB1cGQpOgogICAgICAgIGJhZC5hcHBlbmQoInVwZGF0ZXIgc2tpcHMgcHJlcmVsZWFzZXMiKQogICAgaWYgYmFkOgogICAgICAgIHByaW50KCJGT1JLIEdBVEUgRkFJTEVEOlxuIC0gIiArICJcbiAtICIuam9pbihiYWQpKQogICAgICAgIHN5cy5leGl0KDEpCiAgICBwcmludCgiZm9yayBnYXRlIHBhc3NlZCIpCgoKbWFpbigpCg==' | base64 -d > check.py
+          gh release download v5.3-fork.38 -R o29mxuhta/Kav -p app-debug.apk -O good.apk
+          sha256sum good.apk
+      - name: Good asset must pass
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          cd $RUNNER_TEMP/g
+          python3 check.py good.apk 5.3-fork.38 83 - $GITHUB_WORKSPACE
+      - name: Wrong-signer asset must fail on the signer
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          cd $RUNNER_TEMP/g
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          keytool -genkeypair -keystore wrong.jks -storepass wrongpass -keypass wrongpass -alias w -keyalg RSA -keysize 2048 -validity 100 -dname "CN=wrong"
+          cp good.apk wrong.apk
+          $BT/apksigner sign --ks wrong.jks --ks-pass pass:wrongpass --key-pass pass:wrongpass --ks-key-alias w wrong.apk
+          $BT/apksigner verify wrong.apk
+          set +e
+          python3 check.py wrong.apk 5.3-fork.38 83 - $GITHUB_WORKSPACE | tee wrong.out
+          rc=${PIPESTATUS[0]}
+          set -e
+          test $rc -eq 1
+          grep -q "is not the fork's known-good" wrong.out
+          echo "wrong signer correctly rejected"
+      - name: Tampered asset (right certificate, broken contents) must fail verification
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          cd $RUNNER_TEMP/g
+          python3 - <<'PY'
+          d = bytearray(open('good.apk','rb').read())
+          d[2000] ^= 0xFF
+          open('tampered.apk','wb').write(d)
+          PY
+          set +e
+          python3 check.py tampered.apk 5.3-fork.38 83 - $GITHUB_WORKSPACE 2>&1 | tee tampered.out
+          rc=${PIPESTATUS[0]}
+          set -e
+          test $rc -ne 0
+          grep -qE "apksigner verify FAILED|not verified" tampered.out
+          echo "tampered asset correctly rejected"
