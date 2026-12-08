@@ -31,7 +31,7 @@ android {
         applicationId = "uk.noammm.kav"
         minSdk = 26
         targetSdk = 35
-        versionCode = 54
+        versionCode = 89
         versionName = (project.findProperty("kavVersionName") as String?)?.takeIf { it.isNotBlank() } ?: "5.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // MapLibre's renderer is native code. Every phone Kav can reach is arm64;
