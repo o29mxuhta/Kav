@@ -50,6 +50,11 @@ object LastRide {
         return Plan(fire, if (wakeAt == Long.MAX_VALUE) null else wakeAt)
     }
 
+    // Minutes before the last bus to tell the rider to leave: the walk to the stop plus a minute to get going. The walk is
+    // estimated from the straight-line metres to the stop (a detour factor of 1.3, 1.25 m/s); with no position at all, 10.
+    fun leaveMinutes(metres: Double?): Int =
+        if (metres == null) 10 else Math.ceil(metres * 1.3 / 1.25 / 60.0 + 1.0).toInt().coerceIn(2, 90)
+
     // An inexact alarm may be held back by up to three quarters of the time until it, so a wake far off is aimed at
     // in steps (the same rule as nextWake for line alerts): each step comes in time however late it runs.
     fun approach(at: Long, now: Long): Long = if (at - now <= 120) at else now + (at - now) * 4 / 7
