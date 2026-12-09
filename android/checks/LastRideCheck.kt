@@ -105,6 +105,18 @@ fun main() {
     check("yesterday's quieted gives way to today's", LastRide.pick(listOf(yest + 600, tod), 20, yest + 600, base, grace) == tod)
     check("nothing left", LastRide.pick(listOf(yest), 20, 0, base, grace) == null)
 
+    check("no position: 10 minutes", LastRide.leaveMinutes(null) == 10)
+    check("at the stop: the minute to get going", LastRide.leaveMinutes(0.0) == 2)
+    check("500 m: walk plus a minute", LastRide.leaveMinutes(500.0) == 10)
+    check("a long way is capped", LastRide.leaveMinutes(50000.0) == 90)
+
+    check("routed 8 min walk: plus a minute", LastRide.routedMinutes(8 * 60L) == 9)
+    check("routed partial minute rounds up", LastRide.routedMinutes(8 * 60L + 1) == 10)
+    check("routed is capped", LastRide.routedMinutes(10 * 3600L) == 90)
+    check("snapshot holds when nothing says it moved", LastRide.snapshotHolds(null))
+    check("snapshot holds within 150 m", LastRide.snapshotHolds(150.0))
+    check("snapshot gives way beyond 150 m", !LastRide.snapshotHolds(150.1))
+
     println("PASS: $checks checks")
 }
 

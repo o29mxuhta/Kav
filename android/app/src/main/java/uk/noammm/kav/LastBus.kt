@@ -10,6 +10,10 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import kotlinx.coroutines.runBlocking
 import uk.noammm.kav.data.KavLive
+import uk.noammm.kav.data.KavPlan
+import uk.noammm.kav.data.PlanRequest
+import uk.noammm.kav.data.Transit
+import uk.noammm.kav.data.plannerFor
 import uk.noammm.kav.data.LastRide
 import uk.noammm.kav.data.LineAlert
 import uk.noammm.kav.data.Net
@@ -63,7 +67,8 @@ object LastBus {
     // After the alerts change, and when Kav opens (a force stop drops its alarms).
     fun reschedule(ctx: Context) {
         val app = ctx.applicationContext
-        Thread { run(app) }.start()
+        // Kav is open when this is asked (a restart or the alarm go straight to run): the moment to measure the walk.
+        Thread { runCatching { measureWalks(app) }; run(app) }.start()
     }
 
     // Swiped away while it shows: quiet until the bus's time passes.
@@ -119,37 +124,115 @@ object LastBus {
         val zone = ZoneId.of("Asia/Jerusalem")
         val today = Instant.ofEpochSecond(now).atZone(zone).toLocalDate()
         // Each alert's next last departure, today or the first day it runs on after it.
-        class Due(val a: LineAlert, val at: Long)
-        val dues = alerts.mapNotNull { a ->
+        // Its own id when it is the "leave now" one, so each is quieted on its own.
+        class Due(val a: LineAlert, val at: Long, val leave: Boolean, val min: Int) { val id get() = if (leave) -a.id else a.id }
+        // The phone's last known position, only for alerts that ask to be told when to leave; it stays on the phone.
+        val here = if (alerts.any { it.leaveNow }) lastKnown(ctx) else null
+        val walkSource = HashMap<Long, Int>()
+        val dues = alerts.flatMap { a ->
             val rows = rows(net, a)
             // Yesterday's service day too: after midnight its last bus can still be ahead.
             val ats = (-1L..7L).mapNotNull { d ->
                 val day = today.plusDays(d)
                 if (a.days and (1 shl (day.dayOfWeek.value % 7)) == 0) null else lastDeparture(rows, a, day)
             }
-            LastRide.pick(ats, a.warnMin, Prefs.alertQuietUntil(ctx, a.id), now, GRACE)?.let { Due(a, it) }
+            // A routed walk measured while Kav was open, while the phone is still near there; else the straight-line
+            // estimate from its last known position; else the 10 minutes.
+            val snap = if (a.leaveNow) Prefs.walkSnap(ctx, a.id)?.takeIf { now - it.at < SNAPSHOT_MAX_AGE } else null
+            val moved = if (snap != null && here != null) metres(here.latitude, here.longitude, snap.lat, snap.lon) else null
+            val routed = snap != null && LastRide.snapshotHolds(moved)
+            walkSource[a.id] = if (routed) 2 else if (here != null) 1 else 0
+            val leaveMin = when {
+                !a.leaveNow -> 0
+                routed -> snap!!.minutes
+                else -> LastRide.leaveMinutes(here?.let { metresTo(net, a, it) })
+            }
+            val out = ArrayList<Due>()
+            // A walk as long as the warning's lead would come at the same time or before it: then only "leave now".
+            if (!a.leaveNow || leaveMin < a.warnMin) {
+                LastRide.pick(ats, a.warnMin, Prefs.alertQuietUntil(ctx, a.id), now, GRACE)?.let { out.add(Due(a, it, false, a.warnMin)) }
+            }
+            if (a.leaveNow) {
+                LastRide.pick(ats, leaveMin, Prefs.alertQuietUntil(ctx, -a.id), now, GRACE)?.let { out.add(Due(a, it, true, leaveMin)) }
+            }
+            out
         }
         // Which to fire and when to wake, from the tested time logic; the wake first, so a run the system cuts
         // short for taking too long has already set the next one.
         val plan = LastRide.plan(
-            dues.map { LastRide.State(it.a.id, it.at, it.a.warnMin, Prefs.alertQuietUntil(ctx, it.a.id)) }, now, GRACE,
+            dues.map { LastRide.State(it.id, it.at, it.min, Prefs.alertQuietUntil(ctx, it.id)) }, now, GRACE,
         )
         schedule(ctx, plan.wakeAt?.let { LastRide.approach(it, now) })
-        val due = dues.filter { it.a.id in plan.fire }
+        val due = dues.filter { it.id in plan.fire }
         // Deleted, finished or swiped away.
         runCatching { ctx.getSystemService(android.app.NotificationManager::class.java).activeNotifications }.getOrNull().orEmpty()
-            .filter { it.tag == TAG && due.none { d -> notificationId(d.a) == it.id } }
+            .filter { it.tag == TAG && due.none { d -> notificationId(d.a, d.leave) == it.id } }
             .forEach { nm.cancel(TAG, it.id) }
         for (d in due) {
             // Fired: quiet until its bus's time passes, so a rerun, a boot or an update today does not warn twice.
-            Prefs.quietAlert(ctx, d.a.id, d.at + GRACE)
-            post(ctx, net, d.a, d.at, now)
+            Prefs.quietAlert(ctx, d.id, d.at + GRACE)
+            post(ctx, net, d.a, d.at, now, d.leave, d.min, walkSource[d.a.id] ?: 0)
         }
     }
 
-    private fun notificationId(a: LineAlert) = a.id.hashCode()
+    private const val SNAPSHOT_MAX_AGE = 7 * 86400L
 
-    private fun post(ctx: Context, net: Net, a: LineAlert, at: Long, now: Long) {
+    // Kav is open, so its position is at hand: the walk from here to each "leave now" alert's stop, routed by the trip
+    // planner, kept on the phone for the alert to use later. The position goes to the planner now, as when planning a
+    // trip, and only when there is no routed walk yet, the phone moved more than SNAPSHOT_METRES from where it was
+    // measured, or it is a week old. Nothing is asked when no planner answers or there is no position.
+    private fun measureWalks(ctx: Context) {
+        val alerts = Prefs.lineAlerts(ctx).filter { it.lastRide && it.leaveNow }
+        if (alerts.isEmpty() || !hasLocationPermission(ctx)) return
+        val net = Loaded.net ?: runBlocking { runCatching { loadNet(ctx) }.getOrNull() } ?: return
+        val planner = KavPlan.planner() ?: return
+        var fix: Pair<Double, Double>? = null
+        val got = java.util.concurrent.CountDownLatch(1)
+        requestLocationOnce(ctx, onFail = { got.countDown() }) { fix = it; got.countDown() }
+        got.await(20, java.util.concurrent.TimeUnit.SECONDS)
+        val here = fix ?: return
+        val now = System.currentTimeMillis() / 1000
+        for (a in alerts) {
+            val old = Prefs.walkSnap(ctx, a.id)
+            if (old != null && now - old.at < SNAPSHOT_MAX_AGE && LastRide.snapshotHolds(metres(here.first, here.second, old.lat, old.lon))) continue
+            val s = net.code.indices.firstOrNull { net.code[it] == a.code } ?: continue
+            val secs = runCatching {
+                plannerFor(planner).plan(PlanRequest(here, net.lat[s].toDouble() to net.lon[s].toDouble(), 0L, Transit.TIME_DEPARTURE, emptyList(), false, settings = KavPlan.settings))
+                    .plan.itineraries.firstOrNull { it.legs.isNotEmpty() && it.legs.all { l -> l.kind == Transit.LegKind.WALK } }
+                    ?.legs?.sumOf { (it.arr - it.dep).coerceAtLeast(0) }
+            }.getOrNull() ?: continue
+            if (secs > 0) Prefs.setWalkSnap(ctx, a.id, Prefs.WalkSnap(LastRide.routedMinutes(secs), here.first, here.second, now))
+        }
+    }
+
+    private fun metres(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val out = FloatArray(1)
+        android.location.Location.distanceBetween(lat1, lon1, lat2, lon2, out)
+        return out[0].toDouble()
+    }
+
+    private fun notificationId(a: LineAlert, leave: Boolean = false) = (if (leave) -a.id else a.id).hashCode()
+
+    // The phone's last known position, if Kav may use one. Nothing is asked of a server with it.
+    private fun lastKnown(ctx: Context): android.location.Location? {
+        if (!hasLocationPermission(ctx)) return null
+        return try {
+            val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as android.location.LocationManager
+            (locationProviders(lm) + android.location.LocationManager.PASSIVE_PROVIDER)
+                .mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }
+                .maxByOrNull { it.elapsedRealtimeNanos }
+        } catch (_: SecurityException) { null }
+    }
+
+    // Straight-line metres from the phone's position to the alert's stop; null when the stop is not in the timetable.
+    private fun metresTo(net: Net, a: LineAlert, here: android.location.Location): Double? {
+        val s = net.code.indices.firstOrNull { net.code[it] == a.code } ?: return null
+        val out = FloatArray(1)
+        android.location.Location.distanceBetween(here.latitude, here.longitude, net.lat[s].toDouble(), net.lon[s].toDouble(), out)
+        return out[0].toDouble()
+    }
+
+    private fun post(ctx: Context, net: Net, a: LineAlert, at: Long, now: Long, leave: Boolean = false, leaveMin: Int = 0, source: Int = 0) {
         val nm = NotificationManagerCompat.from(ctx)
         if (!nm.areNotificationsEnabled()) return
         nm.createNotificationChannel(
@@ -173,7 +256,19 @@ object LastBus {
             LastRide.liveLast(arrivals, a.lines.toSet(), a.toward.map { it.name }.toSet(), at, LIVE_MATCH)
         }.getOrNull()
         val time = clock.format(Date(at * 1000))
-        val text = if (live != null) T(
+        val text = if (leave) {
+            val bus = clock.format(Date((live ?: at) * 1000))
+            if (source == 2) T(
+                "Leave now to catch the last one at $bus. The walk is about ${leaveMin - 1} min, by the route Kav measured when you last had it open.",
+                "צאו עכשיו כדי להספיק את האחרון ב-$bus. ההליכה כ-${leaveMin - 1} דקות, לפי המסלול שקאב מדדה כשפתחתם אותה לאחרונה.",
+            ) else if (source == 1) T(
+                "Leave now to catch the last one at $bus. The walk is about ${leaveMin - 1} min, estimated on your phone from its last position.",
+                "צאו עכשיו כדי להספיק את האחרון ב-$bus. ההליכה כ-${leaveMin - 1} דקות, הערכה במכשיר לפי המיקום האחרון שלו.",
+            ) else T(
+                "Leave now to catch the last one at $bus. Kav has no position for you, so this is $leaveMin minutes before it.",
+                "צאו עכשיו כדי להספיק את האחרון ב-$bus. לקאב אין מיקום שלכם, לכן זה $leaveMin דקות לפניו.",
+            )
+        } else if (live != null) T(
             "Live: the last one is expected at ${clock.format(Date(live * 1000))} (timetable: $time)",
             "זמן אמת: האחרון צפוי ב-${clock.format(Date(live * 1000))} (לוח הזמנים: $time)",
         ) else T(
@@ -183,18 +278,21 @@ object LastBus {
         val lines = if (a.toward.isNotEmpty()) T("Trains to ", "רכבות אל ") + a.stations.joinToString(", ") { shownName(it.name) }
             else a.lines.joinToString(", ")
         val open = PendingIntent.getActivity(
-            ctx, notificationId(a),
+            ctx, notificationId(a, leave),
             Intent(ctx, MainActivity::class.java).putExtra(EXTRA_STOP, a.stop).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val swiped = PendingIntent.getBroadcast(
-            ctx, notificationId(a),
-            Intent(ctx, LastBusReceiver::class.java).setAction(ACT_QUIET).putExtra(EXTRA_ID, a.id).putExtra(EXTRA_UNTIL, at + GRACE),
+            ctx, notificationId(a, leave),
+            Intent(ctx, LastBusReceiver::class.java).setAction(ACT_QUIET).putExtra(EXTRA_ID, if (leave) -a.id else a.id).putExtra(EXTRA_UNTIL, at + GRACE),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val n = NotificationCompat.Builder(ctx, CHANNEL)
             .setSmallIcon(R.drawable.ic_trip_notice)
-            .setContentTitle(T("Last ride: $lines at ${a.name}", "נסיעה אחרונה: $lines ב${a.name}"))
+            .setContentTitle(
+                if (leave) T("Time to leave: $lines at ${a.name}", "הגיע הזמן לצאת: $lines ב${a.name}")
+                else T("Last ride: $lines at ${a.name}", "נסיעה אחרונה: $lines ב${a.name}"),
+            )
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setColor(Prefs.accent(ctx))
@@ -207,7 +305,7 @@ object LastBus {
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .build()
-        try { nm.notify(TAG, notificationId(a), n) } catch (_: SecurityException) {}
+        try { nm.notify(TAG, notificationId(a, leave), n) } catch (_: SecurityException) {}
     }
 
     private fun schedule(ctx: Context, at: Long?) {
