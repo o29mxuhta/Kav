@@ -8,7 +8,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.runtime.*
+import uk.noammm.kav.ActiveJourney
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.layout.Layout
@@ -194,6 +198,7 @@ fun TripDetailScreen(
     }
     FreshAlerts(trip.rides.map { it to r })
     FreshCrowd(trip.rides.map { it to r })
+    val savedEntry = model.savedTrip(ctx, trip)
     CompositionLocalProvider(LocalLineOpener provides openLine) {
     Box(Modifier.fillMaxSize()) {
     val plan: @Composable () -> Unit = {
@@ -212,6 +217,12 @@ fun TripDetailScreen(
             // A trip an extension's planner made (provider set) is shared with Kav's own link, so an extension holding
             // "share" can't swap in another link for it (ImNoammm/Kav issue #202, fork only). Extensions can still add
             // their own ways to send it in the Share sheet (share.targets).
+            saved = savedEntry != null,
+            onSave = {
+                val kept = savedEntry
+                if (kept != null) model.removeSavedTrip(ctx, kept.id)
+                else model.saveTrip(ctx, ActiveJourney(trip, r, fromLabel, toLabel))
+            },
             onShare = { if (trip.provider.isNotEmpty() || !Actions.take(ctx, "share") { JSONObject().put("trip", Slots.trip(trip, r)) }) sharingOpen = true }, asked = asked)
     }
     androidx.compose.animation.AnimatedContent(
@@ -260,6 +271,14 @@ fun TripDetailScreen(
 }
 
 @Composable
+private fun SaveTripButton(saved: Boolean, onClick: () -> Unit) =
+    KavIconButton(
+        if (saved) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+        if (saved) T("Saved, tap to remove", "שמור, הקישו להסרה") else T("Save this trip", "שמירת הנסיעה"),
+        onClick, floating = true, tint = if (saved) K.accentInk else K.text,
+    )
+
+@Composable
 private fun TripDetailBody(
     trip: Transit.Itinerary,
     r: Transit.Resolved,
@@ -273,6 +292,8 @@ private fun TripDetailBody(
     onStart: () -> Unit,
     onReport: (ReportFor) -> Unit,
     onShare: () -> Unit,
+    saved: Boolean,
+    onSave: () -> Unit,
     asked: Long = 0,
     extra: @Composable () -> Unit = {},
 ) {
@@ -288,6 +309,7 @@ private fun TripDetailBody(
             BackButton(onBack)
             Text(T("Trip", "נסיעה"), style = K.type.title, color = topBarInk, maxLines = 1, modifier = Modifier.weight(1f))
             ShareButton(onShare)
+            SaveTripButton(saved, onSave)
             val taxiOnly = trip.legs.any { it.kind == Transit.LegKind.TAXI } &&
                 trip.legs.none { it.kind == Transit.LegKind.RIDE }
             if (!taxiOnly) StartButton(onStart)
