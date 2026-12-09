@@ -93,6 +93,7 @@ internal fun AlertSheet(model: KavModel, net: Net, stop: Int, onDismiss: () -> U
     var to by remember { mutableIntStateOf(9 * 60) }
     // A warning before the day's last ride of the chosen lines instead of the hours' rolling times.
     var lastRide by remember { mutableStateOf(false) }
+    var leaveNow by remember { mutableStateOf(false) }
     // How far before the last ride its warning goes up; the rider's choice.
     var warnMin by remember { mutableIntStateOf(20) }
     // The time on the wheels: 0 from, 1 until, null neither. last keeps it while the wheels fold away.
@@ -116,6 +117,7 @@ internal fun AlertSheet(model: KavModel, net: Net, stop: Int, onDismiss: () -> U
         from = a.from
         to = a.to
         lastRide = a.lastRide
+        leaveNow = a.leaveNow
         warnMin = a.warnMin
         editing = null
     }
@@ -214,6 +216,15 @@ internal fun AlertSheet(model: KavModel, net: Net, stop: Int, onDismiss: () -> U
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     for (m in listOf(10, 15, 20, 30, 45)) DayToggle("$m", warnMin == m, Modifier.weight(1f)) { warnMin = m }
                 }
+                Spacer(Modifier.height(K.gap3))
+                KavChip(
+                    T("Then: tell me when to leave, by walking time", "ואז: צאו עכשיו לפי זמן ההליכה"), leaveNow,
+                    { leaveNow = !leaveNow }, check = true,
+                )
+                if (leaveNow) NoteCard(T(
+                    "A second alert when you must leave to make the last bus. The walk is measured on your phone from its last known position, which is not sent to any server. With no position, it comes 10 minutes before.",
+                    "התראה שנייה כשצריך לצאת כדי להספיק את האוטובוס האחרון. זמן ההליכה נמדד במכשיר מהמיקום האחרון הידוע, והמיקום לא נשלח לשום שרת. בלי מיקום, היא תגיע 10 דקות לפני.",
+                ))
             } else {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(K.gap2)) {
                     TimeButton(T("From", "משעה"), from, editing == 0, Modifier.weight(1f)) { edit(0) }
@@ -248,7 +259,7 @@ internal fun AlertSheet(model: KavModel, net: Net, stop: Int, onDismiss: () -> U
                             changing ?: System.currentTimeMillis(), key, net.stopName(stop), numbers.filter { it in lines }, days, from, to,
                             toward = ending.map(::end), picked = chosen.map(::end),
                             lastRide = lastRide,
-                            warnMin = warnMin,
+                            warnMin = warnMin, leaveNow = lastRide && leaveNow,
                         )
                         // Changing one keeps its place in the list.
                         model.saveAlerts(ctx, if (changing != null) model.lineAlerts.map { if (it.id == alert.id) alert else it } else model.lineAlerts + alert)
@@ -408,7 +419,8 @@ internal fun alertWhen(a: LineAlert): String {
         runs -> "${dayName(on.first())}-${dayName(on.last())}"
         else -> on.joinToString(", ") { dayName(it) }
     }
-    if (a.lastRide) return days + " · " + T("${a.warnMin} min before the last ride", "${a.warnMin} דקות לפני הנסיעה האחרונה")
+    if (a.lastRide) return days + " · " + T("${a.warnMin} min before the last ride", "${a.warnMin} דקות לפני הנסיעה האחרונה") +
+        if (a.leaveNow) T(", then when to leave", ", ואז מתי לצאת") else ""
     // The hours as one left-to-right piece: with AM and PM, Hebrew put the later time first ("9:00 AM-8:00 AM").
     return "$days · ${T.ltr("${hhmm(a.from * 60)}-${hhmm(a.to * 60)}")}"
 }
