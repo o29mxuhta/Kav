@@ -30,6 +30,9 @@ class LineAlert(
     val toward: List<End> = emptyList(),
     // True for a warning before the day's last ride of these lines, instead of the hours' rolling times.
     val lastRide: Boolean = false,
+    // For a last-ride alert: a second alert when to leave to reach the stop in time, from the walking time measured on
+    // the phone (a straight-line estimate from its last known position; the position never leaves the phone).
+    val leaveNow: Boolean = false,
     // How many minutes before the last ride the warning goes up; the rider's choice, 20 until they change it.
     val warnMin: Int = 20,
     // The stations the rider picked, which may be between here and where the trains end: toward holds where those trains
@@ -51,6 +54,7 @@ class LineAlert(
         .apply { if (toward.isNotEmpty()) put("toward", JSONArray(toward.map { it.json() })) }
         .apply { if (lastRide) put("last", true) }
         .apply { if (lastRide && warnMin != 20) put("warnMin", warnMin) }
+        .apply { if (lastRide && leaveNow) put("leave", true) }
         .apply { if (picked.isNotEmpty()) put("picked", JSONArray(picked.map { it.json() })) }
 
     // The days' windows around now, as epoch seconds, from the day before (one running past midnight) to a week on.
@@ -92,6 +96,7 @@ class LineAlert(
                 o.optLong("id"), o.optString("stop"), o.optString("name"), lines, o.optInt("days", WEEKDAYS) and 0x7F,
                 o.optInt("from").coerceIn(0, 1439), o.optInt("to").coerceIn(0, 1439), toward = toward,
                 lastRide = o.optBoolean("last"),
+                leaveNow = o.optBoolean("last") && o.optBoolean("leave"),
                 warnMin = o.optInt("warnMin", 20).coerceIn(5, 120), picked = ends("picked"),
             )
         }
