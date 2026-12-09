@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
@@ -45,6 +46,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
 import androidx.compose.animation.core.animateFloat
 
 @Composable
@@ -72,12 +74,40 @@ internal fun HomeScreen(
         transitionSpec = { if (targetState.first || targetState.second) forward() else backward() }, label = "recentTrips",
     ) { (history, savedPage) ->
     if (savedPage) {
+        // Held until it lifts, a kept trip drags past its neighbours into a new place; the order is the rider's from
+        // then on (SavedTrips.reorder).
+        var dragging by remember { mutableStateOf(-1) }
+        var dy by remember { mutableFloatStateOf(0f) }
+        var rowPx by remember { mutableFloatStateOf(1f) }
+        val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+        fun drag(amount: Float) {
+            dy += amount
+            val at = dragging
+            if (at < 0) return
+            if (dy > rowPx / 2 && at < savedTrips.lastIndex) { model.moveSavedTrip(ctx, at, at + 1); dragging = at + 1; dy -= rowPx }
+            else if (dy < -rowPx / 2 && at > 0) { model.moveSavedTrip(ctx, at, at - 1); dragging = at - 1; dy += rowPx }
+        }
         Column(Modifier.fillMaxSize().background(K.bg)) {
             ScreenHeader(T("Saved trips", "נסיעות שמורות"), back = { allSaved = false })
             LazyColumn(Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = K.gap4, end = K.gap4, top = K.gap2, bottom = K.gap6 + LocalBottomBarInset.current)) {
                 items(savedTrips.size) { index ->
-                    Box(Modifier.groupItem(first = index == 0, last = index == savedTrips.lastIndex, inset = RECENT_INSET)) {
+                    val slot by rememberUpdatedState(index)
+                    val lifted = dragging == index
+                    Box(Modifier.groupItem(first = index == 0, last = index == savedTrips.lastIndex, inset = RECENT_INSET)
+                        .zIndex(if (lifted) 1f else 0f)
+                        .graphicsLayer { translationY = if (lifted) dy else 0f }
+                        .onSizeChanged { rowPx = it.height.toFloat().coerceAtLeast(1f) }
+                        .pointerInput(savedTrips.size) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = {
+                                    dragging = slot; dy = 0f
+                                    haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                },
+                                onDragEnd = { dragging = -1; dy = 0f },
+                                onDragCancel = { dragging = -1; dy = 0f },
+                            ) { change, amount -> change.consume(); drag(amount.y) }
+                        }) {
                         SavedTripRow(savedTrips[index], onClick = { allSaved = false; onSavedTrip(savedTrips[index]) },
                             onRemove = { model.removeSavedTrip(ctx, savedTrips[index].id) })
                     }

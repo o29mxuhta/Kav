@@ -642,6 +642,13 @@ class KavModel(net: Net? = null, ctx: Context? = null) : ViewModel() {
         uk.noammm.kav.data.SavedTrips.remove(ctx, id)
         savedTrips = uk.noammm.kav.data.SavedTrips.list(ctx)
     }
+    fun moveSavedTrip(ctx: Context, from: Int, to: Int) {
+        val now = savedTrips.toMutableList()
+        if (from !in now.indices || to !in now.indices) return
+        now.add(to, now.removeAt(from))
+        savedTrips = now
+        uk.noammm.kav.data.SavedTrips.reorder(ctx, now.map { it.id })
+    }
     var lineAlerts by mutableStateOf(ctx?.let { Prefs.lineAlerts(it) } ?: emptyList())
     // The rider adding or deleting a line alert: an extension holding line.alerts.save is told the whole list as it would
     // be kept, and keeps it itself.
