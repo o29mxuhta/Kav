@@ -21,5 +21,9 @@ internal object SavedTripReminderTimes {
     fun matches(planned: Long, anchor: Long): Boolean = planned > 0 && planned / 60 == anchor / 60
     fun at(departure: Long, minutes: Int): Long = departure - minutes * 60L
     fun canSet(departure: Long, minutes: Int, now: Long): Boolean = minutes in 1..1440 && at(departure, minutes) > now
+    // The picker's one candidate a reminder can actually be set for becomes the chosen departure on its own;
+    // zero or several settable ones stay the rider's to pick. A listed departure whose reminder time has already
+    // passed for the active offset is not settable and never auto-picked.
+    fun autoPick(choices: List<Long>, minutes: Int, now: Long): Long? = choices.filter { canSet(it, minutes, now) }.singleOrNull()
     fun due(departure: Long, minutes: Int, now: Long): Boolean = now >= at(departure, minutes) && now < departure
 }

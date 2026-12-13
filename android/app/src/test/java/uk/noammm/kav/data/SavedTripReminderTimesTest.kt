@@ -20,6 +20,27 @@ class SavedTripReminderTimesTest {
         assertTrue(t.due(departure, 15, reminder))
     }
 
+    @Test fun autoPickSelectsASingleChoiceOnly() {
+        val now = at("2026-12-14", "07:00")
+        val only = at("2026-12-14", "07:35")
+        assertEquals(only, t.autoPick(listOf(only), 15, now))
+        assertNull(t.autoPick(listOf(only, only + 1800), 15, now))
+        assertNull(t.autoPick(listOf(only + 1800, only), 15, now))
+        assertNull(t.autoPick(emptyList(), 15, now))
+    }
+
+    @Test fun autoPickRejectsDeparturesWhoseReminderTimePassed() {
+        val now = at("2026-12-14", "07:22")
+        val soon = at("2026-12-14", "07:35") // reminder at 07:20, already past for 15 minutes
+        assertNull(t.autoPick(listOf(soon), 15, now))
+        assertEquals(soon, t.autoPick(listOf(soon), 10, now)) // still settable with a smaller offset
+        assertNull(t.autoPick(listOf(soon), 0, now)) // no valid offset, no pick
+        val later = at("2026-12-14", "08:05")
+        // Mixed: one settable, one past its reminder time - the one valid departure is picked.
+        assertEquals(later, t.autoPick(listOf(soon, later), 15, now))
+        assertEquals(later, t.autoPick(listOf(later, soon), 15, now))
+    }
+
     @Test fun sundayToThursdayAndNoNextDepartureSubstitution() {
         val thursday = at("2026-12-17", "07:35")
         val sunday = at("2026-12-20", "07:35")

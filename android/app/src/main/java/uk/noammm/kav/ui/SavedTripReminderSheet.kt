@@ -9,9 +9,10 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -87,14 +88,22 @@ internal fun SavedTripReminderSheet(entry: SavedTrips.Entry, onDismiss: () -> Un
         if (!loading && options == null) load(seconds + 60)
     }
     Sheet(onDismiss) { close ->
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(K.gap3)) {
         SheetHeader(T("Trip reminder", "תזכורת לנסיעה"), { close(onDismiss) }, entry.journey.toLabel)
-        Spacer(Modifier.height(8.dp))
         ListRow(T("Planned departure", "יציאה מתוכננת"), value = if (departure > 0) reminderTime(departure) else T("Choose", "בחירה"),
             onClick = { choice() })
         if (picking) {
             val original = entry.journey.trip.dep.takeIf { entry.journey.trip.rides.isNotEmpty() && it > seconds }
             val found = (options as? SavedTripDeparture.Result.Found)?.routes.orEmpty().map { it.trip.dep }
             val choices = (listOfNotNull(original) + found).distinctBy { it / 60 }.filter { it > seconds && (!repeat || Times.repeatsOn(Times.date(it))) }.sorted()
+            // One matching departure a reminder can still be set for needs no tap: it becomes the chosen one.
+            // Zero or several settable ones are the rider's to pick (never while a departure is already chosen,
+            // so reopening the row still shows the list).
+            LaunchedEffect(choices, loading, minutes) {
+                val only = if (!loading) Times.autoPick(choices, minutes, seconds) else null
+                if (picking && departure == 0L && only != null) { departure = only; picking = false; savingError = false }
+            }
+            if (departure == 0L && choices.size > 1) NoteCard(T("Several departures match. Choose one.", "נמצאו כמה יציאות מתאימות. יש לבחור אחת."))
             choices.forEach { candidate ->
                 ListRow(reminderTime(candidate), onClick = { departure = candidate; picking = false; savingError = false }, chevron = false)
             }
@@ -114,9 +123,8 @@ internal fun SavedTripReminderSheet(entry: SavedTrips.Entry, onDismiss: () -> Un
                 }, style = ButtonStyle.Plain)
             }
         }
-        Spacer(Modifier.height(8.dp))
         Text(T("How many minutes before departure?", "כמה דקות לפני היציאה?"), style = K.type.bodyStrong)
-        FlowRow(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             minuteOptions.forEach { m -> KavChip(m.toString(), selected = !custom && minutes == m, onClick = { custom = false; minuteText = m.toString(); savingError = false }) }
             KavChip(T("Other", "אחר"), custom, { custom = true })
         }
@@ -154,6 +162,7 @@ internal fun SavedTripReminderSheet(entry: SavedTrips.Entry, onDismiss: () -> Un
         if (saved != null) KavButton(T("Remove reminder", "הסרת התזכורת"), {
             SavedTripReminders.remove(ctx, entry.id); close(onDismiss)
         }, style = ButtonStyle.Destructive, wide = true)
+        }
     }
 }
 
