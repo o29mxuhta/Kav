@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.StrokeCap
@@ -124,6 +125,8 @@ fun TripDetailScreen(
     onHome: () -> Unit = onBack,
     // The time a search leaving at a time was for, when opened from its list: no boarding time before its minute.
     asked: Long = 0,
+    // The stops on the way it was planned through, kept with it when the rider saves it.
+    stopovers: List<Transit.Place> = emptyList(),
 ) {
     val r = rememberFresher(trip, resolved)
     PlannedPlatforms(trip, r)
@@ -198,7 +201,7 @@ fun TripDetailScreen(
     }
     FreshAlerts(trip.rides.map { it to r })
     FreshCrowd(trip.rides.map { it to r })
-    val savedEntry = model.savedTrip(ctx, trip)
+    val savedEntry = model.savedTrip(trip, fromLabel, toLabel)
     CompositionLocalProvider(LocalLineOpener provides openLine) {
     Box(Modifier.fillMaxSize()) {
     val plan: @Composable () -> Unit = {
@@ -214,16 +217,13 @@ fun TripDetailScreen(
             },
             onStart = { if (!Actions.take(ctx, "trip.start") { JSONObject().put("trip", Slots.trip(trip, r)) }) start() },
             onReport = { model.openReport(it) },
-            // A trip an extension's planner made (provider set) is shared with Kav's own link, so an extension holding
-            // "share" can't swap in another link for it (ImNoammm/Kav issue #202, fork only). Extensions can still add
-            // their own ways to send it in the Share sheet (share.targets).
             saved = savedEntry != null,
             onSave = {
                 val kept = savedEntry
                 if (kept != null) model.removeSavedTrip(ctx, kept.id)
-                else model.saveTrip(ctx, ActiveJourney(trip, r, fromLabel, toLabel))
+                else model.saveTrip(ctx, ActiveJourney(trip, r, fromLabel, toLabel, stopovers = stopovers))
             },
-            onShare = { if (trip.provider.isNotEmpty() || !Actions.take(ctx, "share") { JSONObject().put("trip", Slots.trip(trip, r)) }) sharingOpen = true }, asked = asked)
+            onShare = { if (!Actions.take(ctx, "share") { JSONObject().put("trip", Slots.trip(trip, r)) }) sharingOpen = true }, asked = asked)
     }
     androidx.compose.animation.AnimatedContent(
         targetState = Triple(tracking != null, navigating || planFromNavigation, tracking),
@@ -274,7 +274,7 @@ fun TripDetailScreen(
 private fun SaveTripButton(saved: Boolean, onClick: () -> Unit) =
     KavIconButton(
         if (saved) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-        if (saved) T("Saved, tap to remove", "שמור, הקישו להסרה") else T("Save this trip", "שמירת הנסיעה"),
+        if (saved) T("Saved, tap to remove", "שמורה, הקישו להסרה") else T("Save this trip", "שמירת הנסיעה"),
         onClick, floating = true, tint = if (saved) K.accentInk else K.text,
     )
 
@@ -307,7 +307,12 @@ private fun TripDetailBody(
             horizontalArrangement = Arrangement.spacedBy(K.gap3),
         ) {
             BackButton(onBack)
-            Text(T("Trip", "נסיעה"), style = K.type.title, color = topBarInk, maxLines = 1, modifier = Modifier.weight(1f))
+            // With three buttons after it a narrow screen may have no room for the title: then it is left out, never
+            // shown cut.
+            var cut by remember { mutableStateOf(false) }
+            Text(T("Trip", "נסיעה"), style = K.type.title, color = topBarInk, maxLines = 1, softWrap = false,
+                onTextLayout = { cut = it.hasVisualOverflow },
+                modifier = Modifier.weight(1f).graphicsLayer { alpha = if (cut) 0f else 1f })
             ShareButton(onShare)
             SaveTripButton(saved, onSave)
             val taxiOnly = trip.legs.any { it.kind == Transit.LegKind.TAXI } &&
@@ -352,16 +357,18 @@ private fun Summary(trip: Transit.Itinerary, r: Transit.Resolved) {
         Text(facts.joinToString(" · "), style = K.type.subhead.tabular)
         Spacer(Modifier.height(K.gap3))
         RouteStrip(trip, r)
-        RouteTags(trip, Modifier.padding(top = K.gap3))
+        RouteTags(trip, Modifier.padding(top = K.gap3), few = fewLeftTags(trip, r))
     }
 }
 
 // What a route is best at, as small ovals on its card and its page: a late train's in red, and a route likely missed.
 // last: one more oval of the caller's after them, as a card's wheelchair accessible.
 @Composable
-internal fun RouteTags(trip: Transit.Itinerary, modifier: Modifier = Modifier, last: String? = null) {
+internal fun RouteTags(trip: Transit.Itinerary, modifier: Modifier = Modifier, last: String? = null, few: List<String> = emptyList()) {
+    // The lines with few departures left come after the rest: they're read from the timetable a moment after the
+    // card shows, and a tag at the end moves no other.
     val tags = trip.tags.mapNotNull { tag -> KavPlan.tagWord(tag)?.let { it to (KavPlan.isLate(tag) || tag == KavPlan.LIKELY_MISSED) } } +
-        listOfNotNull(last?.let { it to false })
+        listOfNotNull(last?.let { it to false }) + few.map { it to false }
     // Tags that come with a later answer open in place, and go the same way.
     var tagged by remember { mutableStateOf(tags) }
     if (tags.isNotEmpty()) tagged = tags
@@ -532,13 +539,11 @@ private fun Timeline(
                         boarded = n
                     } else {
                         // Getting off one train to walk to another: the platform it comes in at.
-                        val walkingToTrain = r.isTrain(l) &&
-                            trip.legs.drop(i + 1).firstOrNull { it.kind == Transit.LegKind.RIDE }?.let(r::isTrain) == true
                         Rail(Mark.STOP, ride, walk, tint) {
                             StopRowDetail(
                                 stopRowName(r, l.toStop, T("Get off here", "ירידה כאן")), alight?.code,
                                 hm.format(Date((if (r.isTrain(l)) r.alightAt(l) else l.arr) * 1000)), mode,
-                                platform = if (walkingToTrain) r.alightPlatform(l) else "",
+                                platform = if (r.isTrain(l)) r.alightPlatform(l) else "",
                                 stopId = if (l === lastRide) l.toStop else -1,
                                 streetView = alight?.point?.let { lookAt(it, l, r, alight) },
                             )

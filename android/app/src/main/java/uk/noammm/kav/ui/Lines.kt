@@ -321,7 +321,7 @@ private fun rememberRideNow(model: KavModel, net: Net): RideNow? {
         // Set only once worked out, so the row doesn't blink out each time Kav refreshes the trip's live times.
         val j = journey ?: run { value = null; return@produceState }
         value = withContext(Dispatchers.Default) {
-            val s = buildSteps(j.trip, j.fromLabel, j.toLabel).getOrNull(step) as? Step.Ride ?: return@withContext null
+            val s = j.steps().getOrNull(step) as? Step.Ride ?: return@withContext null
             // The line the rider chose at the stop, when another than the planned one came first.
             val ride = boardingChoice(s.ride, s.wait, j.chosen[s.legIndex] ?: 0).first
             rideRoute(net, j.resolved, ride)
@@ -639,6 +639,25 @@ private fun nearestMatches(net: Net, q: String, types: IntArray, here: Pair<Doub
 
 private const val NEAREST_SHOWN = 3
 
+// The routes calling at the stops near a rider (near, nearest first), each by the nearest of them one of its trips calls
+// at, nearest first. Not by a stop where the trip only lets riders off: the line isn't near for a rider there.
+internal fun nearRoutes(net: Net, near: List<Int>): List<Int> {
+    if (near.isEmpty()) return emptyList()
+    val rank = HashMap<Int, Int>(near.size * 2)
+    near.forEachIndexed { i, s -> rank[s] = i }
+    val best = HashMap<Int, Int>()
+    for (t in net.tripRoute.indices) {
+        val route = net.tripRoute[t]
+        for (i in net.tripStart[t] until net.tripStart[t + 1]) {
+            val o = rank[net.stStop[i]] ?: continue
+            if (!net.takesOn(i)) continue
+            val held = best[route]
+            if (held == null || o < held) best[route] = o
+        }
+    }
+    return best.entries.sortedBy { it.value }.map { it.key }
+}
+
 private fun leadSections(
     ctx: android.content.Context, net: Net, here: Pair<Double, Double>?,
     ends: Map<Int, Pair<Int, Int>>,
@@ -667,19 +686,7 @@ private fun leadSections(
     if (here != null) {
         val near = net.nearestStops(here.first, here.second, k = 20, radius = 900.0)
         if (near.isNotEmpty()) {
-            val rank = HashMap<Int, Int>(near.size * 2)
-            near.forEachIndexed { i, (s, _) -> rank[s] = i }
-            val best = HashMap<Int, Int>()
-            for (t in net.tripRoute.indices) {
-                val route = net.tripRoute[t]
-                for (i in net.tripStart[t] until net.tripStart[t + 1]) {
-                    val o = rank[net.stStop[i]] ?: continue
-                    val held = best[route]
-                    if (held == null || o < held) best[route] = o
-                }
-            }
-            val routes = best.entries.sortedBy { it.value }.map { it.key }
-            val rows = foldRoutes(net, routes, ends, byName).take(10)
+            val rows = foldRoutes(net, nearRoutes(net, near.map { it.first }), ends, byName).take(10)
             if (rows.isNotEmpty()) out.add(T("Nearby", "בקרבת מקום") to rows)
         }
     }
@@ -756,7 +763,7 @@ private fun threeDigitPlate(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LineAtStop(
-    net: Net, routes: Set<Int>, stop: Int, last: Boolean, getOff: (() -> Unit)? = null,
+    net: Net, routes: Set<Int>, stop: Int, last: Boolean, only: Int = 0, getOff: (() -> Unit)? = null,
     late: Pair<KavLive.Lateness, Set<Int>>? = null, onBoard: () -> Unit,
 ) {
     // Counted by the clock now, every second, as the stop's board and the trip page are.
@@ -773,8 +780,10 @@ private fun LineAtStop(
     }
     val train = routes.any { net.rType[it] == 2 }
     var all by remember(routes, stop) { mutableStateOf(false) }
-    // The stop board's own rows of the line, live where they are, so both give a bus the same time.
-    val (live, shownAt) = rememberStopLive(net, if (last) -1 else stop)
+    // The stop board's own rows of the line, live where they are, so both give a bus the same time. None where the line
+    // takes no one on: the stop's row says so, and its card has no times to give.
+    val noBoarding = only and Net.NO_BOARDING != 0
+    val (live, shownAt) = rememberStopLive(net, if (last || noBoarding) -1 else stop)
     val next = remember(routes, stop, live, shownAt, last) {
         if (last) emptyList()
         else lineNext(net, stop, routes, shownAt, live, java.util.Calendar.getInstance(ISRAEL).get(java.util.Calendar.DAY_OF_WEEK) - 1)
@@ -785,6 +794,7 @@ private fun LineAtStop(
     ) {
         when {
             last -> LiveText(T("This line ends here.", "הקו מסתיים כאן."), style = K.type.body.tabular)
+            next.isEmpty() && noBoarding -> {}
             next.isEmpty() && train -> LiveText(T("No more trains on this line today.", "אין עוד רכבות בקו הזה היום."), style = K.type.body.tabular)
             next.isEmpty() -> LiveText(T("No more buses on this line today.", "אין עוד יציאות בקו הזה היום."), style = K.type.body.tabular)
             else -> NextTimes(next, shownAt, now, rememberUsual(late, now))
@@ -1222,7 +1232,7 @@ private fun LineLiveNote(
                         Column(verticalArrangement = Arrangement.spacedBy(K.gap1)) {
                             Text(T("Next departures", "היציאות הבאות"), style = K.type.caption)
                             DepartureTimes(n.times.map { Transit.Departure(0, it) }, now)
-                            Text(T("From \u2068${n.from}\u2069", "מ־\u2068${n.from}\u2069"), style = K.type.subhead,
+                            Text(T("From \u2068${n.from}\u2069", "מ${heMark(n.from, "־")}\u2068${n.from}\u2069"), style = K.type.subhead,
                                 color = K.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
@@ -1251,7 +1261,7 @@ private fun LineLiveNote(
                             val at = crowd.second?.let { clockFormat().format(java.util.Date(it * 1000)) }
                             // Kav's own level says which hour it's for itself: no line above it.
                             if (stop.isNotEmpty()) Text(
-                                if (at != null) T("How busy at $stop at $at", "עומס ב-$stop ב-$at") else T("How busy at $stop", "עומס ב-$stop"),
+                                if (at != null) T("How busy at $stop at $at", "עומס ${heJoin("ב", stop)} ב-$at") else T("How busy at $stop", "עומס ${heJoin("ב", stop)}"),
                                 style = K.type.subhead,
                             )
                             CrowdLevel(crowd.first)
@@ -1589,18 +1599,7 @@ private fun scheduleLead(
     keyed(uk.noammm.kav.Prefs.recentLines(ctx)).takeIf { it.isNotEmpty() }?.let { out.add(T("Recent", "אחרונים") to it) }
     if (here != null) {
         val near = net.nearestStops(here.first, here.second, k = 20, radius = 900.0)
-        val rank = HashMap<Int, Int>(near.size * 2)
-        near.forEachIndexed { i, (s, _) -> rank[s] = i }
-        val best = HashMap<Int, Int>()
-        if (rank.isNotEmpty()) for (t in net.tripRoute.indices) {
-            val route = net.tripRoute[t]
-            for (i in net.tripStart[t] until net.tripStart[t + 1]) {
-                val o = rank[net.stStop[i]] ?: continue
-                val held = best[route]
-                if (held == null || o < held) best[route] = o
-            }
-        }
-        val rows = best.entries.sortedBy { it.value }.mapNotNull { match.of(it.key) }.distinctBy { it.id }.take(10)
+        val rows = nearRoutes(net, near.map { it.first }).mapNotNull { match.of(it) }.distinctBy { it.id }.take(10)
         if (rows.isNotEmpty()) out.add(T("Nearby", "בקרבת מקום") to rows)
     }
     return out
@@ -1669,9 +1668,22 @@ private fun ScheduleLineDetail(model: KavModel, net: Net, line: Schedules.Line, 
     LinePage(model, net, shown, line, at, false, onBack, keyRoute = route)
 }
 
-// A stop of the line as its page lists it: its code and names, the week's stop it is (-1 where the week hasn't it), and
-// where it is.
-private class PageStop(val code: Int, val name: String, val city: String, val week: Int, val lat: Double, val lon: Double)
+// A stop of the line as its page lists it: its code and names, the week's stop it is (-1 where the week hasn't it),
+// where it is, and its mark where the line only takes riders on there or only lets them off (Net.onlyAt).
+private class PageStop(val code: Int, val name: String, val city: String, val week: Int, val lat: Double, val lon: Double, val only: Int = 0)
+
+// What a marked stop's row says under its name on a line's page.
+internal fun onlyTag(only: Int): String? = when (only) {
+    Net.NO_BOARDING -> T("Drop-off only", "הורדה בלבד")
+    Net.NO_ALIGHTING -> T("Pickup only", "איסוף בלבד")
+    Net.NO_BOARDING or Net.NO_ALIGHTING -> T("No pickup or drop-off", "ללא איסוף והורדה")
+    else -> null
+}
+
+// A provider's way's mark at one of its places, as the week's stops have theirs: none at its last stop for taking no
+// one on, nor at its first for letting no one off.
+internal fun wayOnly(way: Schedules.Way, at: Int): Int =
+    (if (at in way.alight && at < way.stops.lastIndex) Net.NO_BOARDING else 0) or (if (at in way.board && at > 0) Net.NO_ALIGHTING else 0)
 
 private fun pageStopRef(s: PageStop): String? = s.code.takeIf { it > 0 }?.let { "il.mot/gtfs/stop/$it" }
 
@@ -1772,10 +1784,11 @@ private fun LinePage(
     DisposableEffect(Unit) { model.lineMapShown = true; onDispose { model.lineMapShown = false } }
     // Stop names follow their own language setting, so they're made again when it changes, as the page's words are with
     // Kav's language.
+    val weekOnly = remember(route, wayVariants) { weekStops?.let { net.onlyAt(routes, it) } }
     val rows: List<PageStop>? = remember(way, weekStops, StopNames.english) {
-        way?.stops?.map { s ->
-            PageStop(s.code, providerStopName(net, s).ifBlank { s.code.toString() }, providerStopCity(net, s), KavLive.stopOfCode(net, s.code), s.lat, s.lon)
-        } ?: weekStops?.map { s -> PageStop(net.code[s], net.stopName(s), net.cityName(s), s, net.lat[s], net.lon[s]) }
+        way?.stops?.mapIndexed { i, s ->
+            PageStop(s.code, providerStopName(net, s).ifBlank { s.code.toString() }, providerStopCity(net, s), KavLive.stopOfCode(net, s.code), s.lat, s.lon, wayOnly(way, i))
+        } ?: weekStops?.mapIndexed { i, s -> PageStop(net.code[s], net.stopName(s), net.cityName(s), s, net.lat[s], net.lon[s], weekOnly?.getOrNull(i) ?: 0) }
     }
     val keys = remember(rows) { uniqueKeys(rows.orEmpty().map { "${it.code}" }) }
     // Its stops' boards asked ahead, nearest the one it was opened at first, for the Stop board a stop of it opens.
@@ -2057,7 +2070,7 @@ private fun LinePage(
                         e.to != null && e.from != null -> {
                             Text(T("To \u2068${e.to}\u2069", "אל \u2068${e.to}\u2069"),
                                 style = K.type.bodyStrong, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(T("From \u2068${e.from}\u2069", "מ־\u2068${e.from}\u2069"),
+                            Text(T("From \u2068${e.from}\u2069", "מ${heMark(e.from, "־")}\u2068${e.from}\u2069"),
                                 fontSize = 12.sp, lineHeight = 17.sp, color = K.dim, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                         route >= 0 -> Text(T("Route stops", "תחנות המסלול"), style = K.type.body, color = K.muted)
@@ -2313,7 +2326,12 @@ private fun PageStops(
                                 fontWeight = if (chosen) FontWeight.Medium else null, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        if (s.city.isNotBlank()) ChangingText(s.city) { Text(it, style = K.type.subhead, maxLines = 1) }
+                        // Its town and, where the line only takes riders on or only lets them off there, that: under the
+                        // name, which keeps the row's whole width. The town apart, so a Hebrew one doesn't turn the line round.
+                        // A second line where a long town leaves the mark no room: the mark goes there whole, never cut.
+                        val mark = onlyTag(s.only)?.replace(' ', '\u00a0')
+                        val under = listOfNotNull(s.city.takeIf { it.isNotBlank() }?.let { "\u2068$it\u2069" }, mark).joinToString(" · ")
+                        if (under.isNotEmpty()) ChangingText(under) { Text(it, style = K.type.subhead, maxLines = if (mark == null) 1 else 2) }
                     }
                 }
                 // Opens downwards from under the stop, so what's in it stays where it lands.
@@ -2331,14 +2349,14 @@ private fun PageStops(
                         },
                         label = "stopTimes",
                     ) { provided ->
-                        // Not where the way starts: a rider on board gets off at any stop after it.
-                        val getOff = if (i > 0 && s.week >= 0) { { onGetOff(rows, i) } } else null
+                        // Not where the way starts: a rider on board gets off at any stop after it that lets riders off.
+                        val getOff = if (i > 0 && s.week >= 0 && s.only and Net.NO_ALIGHTING == 0) { { onGetOff(rows, i) } } else null
                         if (provided && way != null && line != null) {
                             ScheduleAtStop(net, s.week, line, way, i, last = i == rows.lastIndex, alight = i in way.alight, board = s.week.takeIf { it >= 0 }?.let { at ->
                                 { model.openStation(at) }
                             }, getOff = getOff, late = late)
                         } else if (s.week >= 0) {
-                            LineAtStop(net, routes, s.week, last = i == rows.lastIndex, getOff = getOff, late = late) { model.openStation(s.week) }
+                            LineAtStop(net, routes, s.week, last = i == rows.lastIndex, only = s.only, getOff = getOff, late = late) { model.openStation(s.week) }
                         }
                     }
                 }
@@ -2362,7 +2380,7 @@ internal fun wayLabels(net: Net, ways: List<Schedules.Way>): List<String> {
         val same = ways.indices.filter { ends[it] == ends[i] }
         when {
             same.first() == i -> to
-            same.count { starts[it] == starts[i] } == 1 -> to + T(" · from \u2068${starts[i]}\u2069", " · מ־\u2068${starts[i]}\u2069")
+            same.count { starts[it] == starts[i] } == 1 -> to + T(" · from \u2068${starts[i]}\u2069", " · מ${heMark(starts[i], "־")}\u2068${starts[i]}\u2069")
             else -> to + " · " + T.count(ways[i].stops.size, "1 stop", "תחנה אחת", "stops", "תחנות")
         }
     }
@@ -2393,7 +2411,7 @@ private fun scheduleNextStart(net: Net, line: Schedules.Line, way: Schedules.Way
 }
 
 // A provider's line at one of its way's stops: its next times there and today's all, as the week's line page has them.
-// alight: riders only get off it there, so it has no times to give.
+// alight: riders only get off it there, so it has no times to give; the stop's row says so.
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ScheduleAtStop(
@@ -2425,10 +2443,9 @@ private fun ScheduleAtStop(
         verticalArrangement = Arrangement.spacedBy(K.gap2),
     ) {
         if (next.isNotEmpty()) NextTimes(next, shownAt, now, usual)
-        else LiveText(
+        else if (last || !alight) LiveText(
             when {
                 last -> T("This line ends here.", "הקו מסתיים כאן.")
-                alight -> T("Drop-off only. This line doesn't pick up riders here.", "הורדה בלבד. הקו לא אוסף כאן נוסעים.")
                 // Held blank, never "Checking...": the times fade in as they come.
                 times == null -> ""
                 failed -> unreachable(Schedules.source, T("Its times here didn't load.", "הזמנים כאן לא נטענו."))
@@ -2469,6 +2486,14 @@ private fun ScheduleAtStop(
 
 // "From" and a source's name in Hebrew: joined straight onto a Latin name ("מKav"), with a maqaf before a Hebrew one.
 internal fun fromHe(name: String): String = if (name.first() in 'A'..'Z' || name.first() in 'a'..'z') "מ$name" else "מ־$name"
+
+// A Hebrew prefix and a name that may be in either language (a stop's, as the stop names are set): straight onto a
+// Latin one ("בIbn Gabirol"), with the mark before a Hebrew one, as before.
+internal fun heJoin(prefix: String, name: String, mark: String = "-"): String = prefix + heMark(name, mark) + name
+
+// The mark between a Hebrew prefix and that name: none before a Latin one.
+internal fun heMark(name: String, mark: String = "-"): String =
+    if (name.firstOrNull()?.let { it in 'A'..'Z' || it in 'a'..'z' } == true) "" else mark
 
 // A line opened from elsewhere (a stop's board or a trip): the provider's when the timetable is a
 // provider's that lists it, else the week's. Opens the Lines tab.

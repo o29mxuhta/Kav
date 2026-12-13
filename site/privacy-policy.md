@@ -19,6 +19,10 @@ When you pick Kav for live buses, planning or timetables, the app asks Kav's ser
   on Recognize the bus in a trip's settings, to see whether you're on one of them;
 - the next buses at the stop a home screen widget shows, about every half hour and when your saved stops change, also
   while Kav is closed;
+- the next buses at the stop of an alert you set, during the alert's hours or around the last ride it is for, also
+  while Kav is closed;
+- the walk from where you are to an alert's stop, once, when you choose When to leave or Also when to leave for
+  that alert: your location and the stop are sent as for a trip you plan;
 - trips between the start and end you plan, and the time;
 - the English of a line alert your phone got in Hebrew;
 - the server's status.
@@ -54,7 +58,8 @@ you visit:
 - **Line alerts**, only once you turn them on in Settings, from the source you pick: Kav's server (or your own)
   sends Israel's whole list, and your lines are found in it on your phone, so it learns nothing of your trip. Google Maps is asked about each ride of a trip you open, at most every five minutes: it
   gets the stop you board at and the stop you leave at, without a key or an account. For these requests only, Kav keeps
-  the cookies Google sets (as a browser would), on your phone.
+  the cookies Google sets (as a browser would), on your phone, for a week at most: then it throws them away and
+  Google sets new ones.
 - **How busy**, from the source you pick in Settings (new installs start on Kav's; an install from before Kav 5
   keeps the choice it had). Kav's: whichever source your live buses come from, Kav's server (or your own, when your live
   buses come from it) is asked how busy the lines you look at usually are, so it learns which lines; the levels come from
@@ -100,14 +105,13 @@ Report a bug and Ask for a feature in Settings open GitHub's forms blank. For a 
 You can't pay inside Kav. Choose Rav-Pass or egg under Payment app on the Paying page in Settings. Paying is off on a
 new install. On Android 11 or newer, turning on Pay with Rav-Pass or Pay with egg asks you to install Kav payments
 and turn it on in Android's accessibility settings. Kav payments uses that service to read tickets and draw the small
-button back to Kav. Kav itself has no accessibility service and doesn't ask to show over other apps. On Android 8
+button back to Kav. Kav itself has no accessibility service and draws nothing over other apps. On Android 8
 through 10, the Pay buttons open your payment app without Kav payments, the reader or the button back.
 
 Kav from GitHub carries the Kav payments installer and checks its SHA-256 against the value packed with it before
 handing it to Android's installer. Android may first ask you to allow Kav to install unknown apps. Kav uses that
 permission for Kav payments and its own updates. If a Kav update needs a newer Kav payments, paying setup offers the
-packed update. Android may still ask you to confirm. The F-Droid build opens the store for Kav payments instead of
-packing it.
+packed update. Android may still ask you to confirm.
 
 If you had paying on before updating, on Android 11 or newer Kav opens the setup popup once when it finds Kav payments
 is missing or needs an update. Paying works again once the chosen payment app is installed, Kav payments is ready
@@ -206,6 +210,10 @@ anything Kav can do, it can do. That includes your location, the camera, notific
 keeps on your phone (your places, favorites, recent trips and settings, and tickets and ride history from
 Rav-Pass or egg). It can send any of this to any server, and that server gets your IP
 address too. Kav can't limit or see what an extension does.
+
+An extension can also draw over other apps, or open Kav over them, but only after you turn on Display over other apps
+for Kav in Android's settings. Kav declares that permission for extensions alone: it comes off, Kav never asks for it,
+and Kav itself draws nothing over other apps.
 
 For each extension, Kav keeps a log on your phone, shown on its page: the lines the extension writes there itself, and
 its failures. An extension connects to the internet by itself, not through Kav, so its requests aren't in that log.

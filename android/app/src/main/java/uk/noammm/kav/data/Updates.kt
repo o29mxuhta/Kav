@@ -46,6 +46,8 @@ object Updates {
         }
         val code = c.responseCode
         if (code != 200) throw RuntimeException("GitHub HTTP $code")
+        // The fork's newest build: of its releases, the newest by number among those not drafts, tagged as a fork build
+        // ("-fork.") and with an APK. Its builds are pre-releases, which GitHub's own "latest" leaves out, so the list is read.
         val list = org.json.JSONArray(c.inputStream.use { String(it.readBytes(), Charsets.UTF_8) })
         var best: JSONObject? = null
         var bestApk: JSONObject? = null
@@ -55,14 +57,11 @@ object Updates {
             val tag = o.optString("tag_name")
             if (!tag.contains("-fork.")) continue
             val assets = o.optJSONArray("assets")
-            var apk: JSONObject? = null
-            for (j in 0 until (assets?.length() ?: 0)) {
-                val a = assets!!.optJSONObject(j) ?: continue
-                if (a.optString("name").endsWith(".apk", ignoreCase = true)) { apk = a; break }
-            }
-            if (apk == null) continue
+            val names = (0 until (assets?.length() ?: 0)).map { assets!!.optJSONObject(it)?.optString("name").orEmpty() }
+            val at = apkAt(names, tag.removePrefix("v").removePrefix("V"))
+            if (at < 0) continue
             if (best == null || isNewer(tag.removePrefix("v").removePrefix("V"), best.optString("tag_name").removePrefix("v").removePrefix("V"))) {
-                best = o; bestApk = apk
+                best = o; bestApk = assets?.optJSONObject(at)
             }
         }
         val o = best ?: throw RuntimeException("No fork release with an APK")
@@ -77,6 +76,12 @@ object Updates {
             apkSha256 = apk?.optString("digest")?.takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:")?.lowercase(),
         )
     }
+
+    // Which of a release's files is Kav: the one named for the version (kav-5.3.apk), so another .apk beside it is never
+    // taken for Kav; in a release with none so named, the first .apk. -1 when there is none.
+    internal fun apkAt(names: List<String>, version: String): Int =
+        names.indexOfFirst { it.equals("kav-$version.apk", ignoreCase = true) }.takeIf { it >= 0 }
+            ?: names.indexOfFirst { it.endsWith(".apk", ignoreCase = true) }
 
     // The newest release GitHub named, kept on the phone for the background check's download (Checks) and for an opening
     // with no connection. The background check asks GitHub at most once a day.

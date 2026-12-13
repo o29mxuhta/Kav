@@ -13,10 +13,6 @@ val liveKey: String = System.getenv("KAV_LIVE_KEY")?.takeIf { it.isNotBlank() }
     ?: Properties().apply { rootProject.file("local.properties").takeIf { it.exists() }?.reader()?.use { load(it) } }
         .getProperty("kav.liveKey").orEmpty()
 
-// -PkavFdroid: the build F-Droid makes. Kav's own updater is left out (BuildConfig.UPDATER, src/fdroid's manifest), as
-// F-Droid updates it, and the APK carries no dependency block, which F-Droid's scanner refuses. Off unless asked for.
-val fdroid = project.hasProperty("kavFdroid")
-
 // -PkavDevId's id, as the block below reads it, for Kav payments' package beside this Kav's (null without it).
 val devId: String? = project.findProperty("kavDevId")?.toString()?.trim()?.let { if (it.isEmpty() || it == "true") "dev" else it }
 // Kav payments (pay/), the second app paying needs: its package pairs with this Kav's (uk.noammm.kav.pay, or
@@ -31,14 +27,13 @@ android {
         applicationId = "uk.noammm.kav"
         minSdk = 26
         targetSdk = 35
-        versionCode = 54
-        versionName = (project.findProperty("kavVersionName") as String?)?.takeIf { it.isNotBlank() } ?: "5.3"
+        versionCode = 105
+        versionName = (project.findProperty("kavVersionName") as String?)?.takeIf { it.isNotBlank() } ?: "5.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // MapLibre's renderer is native code. Every phone Kav can reach is arm64;
         // x86_64 stays so the release APK still installs on the emulator.
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         buildConfigField("String", "KAV_LIVE_KEY", "\"$liveKey\"")
-        buildConfigField("boolean", "UPDATER", (!fdroid).toString())
         buildConfigField("String", "PAY_PACKAGE", "\"$payPackage\"")
         // Where setup offers turning Play Protect's scanning off for Kav payments (PlayProtect): after an install it
         // blocked, or with -PkavProtectFirst=true before the first try too.
@@ -48,18 +43,6 @@ android {
 
     // The part of paying both apps compile: the tickets as Kav keeps them and Rav-Pass's ticket screens (paycommon/).
     sourceSets.getByName("main").java.srcDir("../paycommon/src/main/java")
-
-    if (fdroid) {
-        for (type in listOf("debug", "release")) sourceSets.getByName(type).manifest.srcFile("src/fdroid/AndroidManifest.xml")
-        dependenciesInfo { includeInApk = false; includeInBundle = false }
-    }
-
-    // #108: CI signs debug builds with one fixed key (KAV_DEBUG_KEYSTORE), so each build installs over the last.
-    System.getenv("KAV_DEBUG_KEYSTORE")?.takeIf { it.isNotBlank() }?.let { path ->
-        signingConfigs.getByName("debug").apply {
-            storeFile = file(path); storePassword = "android"; keyAlias = "androiddebugkey"; keyPassword = "android"
-        }
-    }
 
     buildTypes {
         debug {
@@ -93,6 +76,13 @@ android {
         buildTypes.getByName("release").isProfileable = true
     }
 
+    // #108: CI signs debug builds with one fixed key (KAV_DEBUG_KEYSTORE), so each build installs over the last.
+    System.getenv("KAV_DEBUG_KEYSTORE")?.takeIf { it.isNotBlank() }?.let { path ->
+        signingConfigs.getByName("debug").apply {
+            storeFile = file(path); storePassword = "android"; keyAlias = "androiddebugkey"; keyPassword = "android"
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -105,11 +95,10 @@ android {
     packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
 }
 
-// Kav payments' APK as Kav installs it: its SHA-256 and version in assets/kavpay/kavpay.json, and (never in F-Droid's
-// build) the APK itself beside it. Each Kav build packs the same build type of Kav payments, signed by the same key.
+// Kav payments' APK as Kav installs it: its SHA-256 and version in assets/kavpay/kavpay.json, and the APK itself beside
+// it. Each Kav build packs the same build type of Kav payments, signed by the same key.
 abstract class PackKavPay : DefaultTask() {
     @get:InputFile abstract val apk: RegularFileProperty
-    @get:Input abstract val pack: Property<Boolean>
     @get:Input abstract val versionCode: Property<Int>
     @get:OutputDirectory abstract val out: DirectoryProperty
 
@@ -118,7 +107,7 @@ abstract class PackKavPay : DefaultTask() {
         dir.deleteRecursively(); dir.mkdirs()
         val file = apk.get().asFile
         val sha = MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") { "%02x".format(it) }
-        if (pack.get()) file.copyTo(dir.resolve("kavpay.apk"))
+        file.copyTo(dir.resolve("kavpay.apk"))
         dir.resolve("kavpay.json").writeText("{\"sha256\":\"$sha\",\"versionCode\":${versionCode.get()}}")
     }
 }
@@ -130,8 +119,6 @@ androidComponents {
         val pack = tasks.register<PackKavPay>("packKavPay${v.name.replaceFirstChar { it.uppercase() }}") {
             dependsOn(":pay:assemble$cap")
             apk.set(project(":pay").layout.buildDirectory.file("outputs/apk/$type/pay-$type.apk"))
-            // F-Droid installs Kav payments from F-Droid (KavPay.openStore): no copy inside Kav it would never use.
-            this.pack.set(!fdroid)
             versionCode.set(project.property("kav.payVersionCode").toString().toInt())
         }
         v.sources.assets?.addGeneratedSourceDirectory(pack, PackKavPay::out)

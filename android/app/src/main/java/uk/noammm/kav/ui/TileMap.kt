@@ -84,6 +84,7 @@ import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 import org.maplibre.geojson.Polygon
+import uk.noammm.kav.Pip
 import uk.noammm.kav.data.MapFile
 import uk.noammm.kav.data.MapPack
 import kotlin.math.PI
@@ -355,9 +356,11 @@ private class MapPace(private val view: MapView) {
         set(rate) { field = rate; apply() }
     var rest = false
         set(on) { if (field != on) { field = on; apply() } }
+    var covered = false
+        set(on) { if (field != on) { field = on; apply() } }
 
     private fun apply() {
-        val rate = if (rest && busy <= 60) 30 else busy
+        val rate = if (covered) 10 else if (rest && busy <= 60) 30 else busy
         if (rate != applied) { view.setMaximumFps(rate); applied = rate }
     }
 }
@@ -787,6 +790,9 @@ private const val FLING_FIRST_FRAME_NS = 8_333_333L
 private const val DOUBLE_TAP_ZOOM_MS = 300
 // A tap, then a finger slid up or down (TileMap's two taps): a zoom level every this many dp.
 private const val SLIDE_ZOOM_DP = 110f
+// What the map grows by as that finger slides `dy` px, a level every `perLevel` px: down zooms in and up out, the way
+// Google Maps, Moovit and photo viewers have it.
+internal fun slideZoom(dy: Float, perLevel: Float): Float = 2f.pow(dy / perLevel)
 
 // Two taps on the map (TileMap): when and where the last tap that may be the first of two lifted (upAt 0 for none),
 // whether the map's own tap took it (a vehicle, a group or an extension's shape opened, whose own move goes on, so it's
@@ -1214,6 +1220,11 @@ private class MapCamera {
     }
 
     fun resume() { manual = false }
+
+    // Going with the rider, the map frames nothing: what it would have framed is noted all the same, so a card opened
+    // after it is something new to frame even when it's the one opened before (Live: a vehicle opened again once
+    // Recenter and its card's X had the map going with the rider).
+    fun saw(focus: Any?) { previousFocus = focus }
 
     // Restore the camera and manual state after a Live card closes. Keep the reference height too, so resizing
     // around the closing card doesn't shift the restored position.
@@ -2520,6 +2531,8 @@ fun TileMap(
     val mapStarted = lifecycle.currentStateFlow.collectAsState().value.isAtLeast(Lifecycle.State.STARTED) && inViewport
     val liveActive by rememberUpdatedState(mapStarted)
     val pace = remember(mapView) { MapPace(mapView) }
+    // Under the small trip window's card nobody sees the map.
+    LaunchedEffect(pace) { snapshotFlow { Pip.active }.collect { pace.covered = it } }
     // Any source's features changing is something moving (stirredAt): a glide's step, the rider, lines or marks.
     DisposableEffect(mapView) {
         val changed = MapView.OnSourceChangedListener { stirred() }
@@ -3010,6 +3023,7 @@ fun TileMap(
             // the move again at each frame of its growing: a move whose speed keeps changing.
             if (cameraFollow == null && !withRider) camera.update(worldPoints, framing, focusKey, padFraction, fitMaxZoom, keepZoom, scope,
                 refit = refitOnResize || camera.aiming)
+            else if (withRider) camera.saw(focusKey)
         }
         LaunchedEffect(withRider, recenterOn) {
             val me = recenterOn?.takeIf { withRider && it.first.isFinite() && it.second.isFinite() } ?: return@LaunchedEffect
@@ -3185,7 +3199,8 @@ fun TileMap(
                 }
                 // Two taps close together zoom in a level about the second (TwoTaps), seen before the map's own tap,
                 // which still has the first at once. A tap and then a finger kept down and slid zooms with one hand, as in
-                // Moovit: up in, down out, about where it came down (SLIDE_ZOOM_DP a level); the map doesn't move under it.
+                // Moovit: down in, up out (slideZoom), about where it came down (SLIDE_ZOOM_DP a level); the map doesn't move
+                // under it.
                 .pointerInput(camera) {
                     val slop = android.view.ViewConfiguration.get(ctx).scaledDoubleTapSlop.toFloat()
                     val perLevel = SLIDE_ZOOM_DP.dp.toPx()
@@ -3207,7 +3222,7 @@ fun TileMap(
                                 if (!sliding) { sliding = true; lastY = down.position.y }
                                 val dy = c.position.y - lastY
                                 lastY = c.position.y
-                                if (dy != 0f) camera.gesture(flatAt(down.position), Offset.Zero, 2f.pow(-dy / perLevel), 0f, liveViewport, scope)
+                                if (dy != 0f) camera.gesture(flatAt(down.position), Offset.Zero, slideZoom(dy, perLevel), 0f, liveViewport, scope)
                                 c.consume()
                                 one = false
                             } else if ((c.position - down.position).getDistance() > viewConfiguration.touchSlop) one = false
@@ -3318,7 +3333,7 @@ fun TileMap(
                     KavIconButton(
                         when {
                             follow != null -> Icons.Rounded.Navigation
-                            me != null || showRouteControl -> Icons.Rounded.MyLocation
+                            (me != null && away == null) || showRouteControl -> Icons.Rounded.MyLocation
                             else -> Icons.Rounded.CenterFocusStrong
                         },
                         if (showRouteControl) T("Show whole route", "הציגו את כל המסלול")
@@ -3327,6 +3342,8 @@ fun TileMap(
                             look?.invoke(null, 0.0)
                             when {
                                 follow != null -> camera.resume()
+                                // A card's own frame open (Live's vehicle and its line): back to that, not to the rider.
+                                away != null -> camera.reset(worldPoints, viewport, padFraction, fitMaxZoom, scope)
                                 me != null -> camera.centre(WorldPoint(Geo.x(me.second), Geo.y(me.first)), scope, all = true)
                                 else -> camera.reset(worldPoints, viewport, padFraction, fitMaxZoom, scope)
                             }

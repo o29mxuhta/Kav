@@ -27,10 +27,14 @@ import uk.noammm.kav.ui.ARRIVED_END_S
 import androidx.core.location.LocationRequestCompat
 import uk.noammm.kav.ui.Step
 import uk.noammm.kav.ui.boardingChoice
+import uk.noammm.kav.ui.cutLostAlert
 import uk.noammm.kav.ui.replanAlert
+import uk.noammm.kav.ui.rideGone
 import uk.noammm.kav.ui.firedAfterSwitch
 import uk.noammm.kav.data.Transit
 import uk.noammm.kav.ui.RavPass
+import uk.noammm.kav.ui.cutTrip
+import uk.noammm.kav.ui.steps
 
 class TripService : Service() {
 
@@ -69,6 +73,8 @@ class TripService : Service() {
     // The trip's legs as the alerts last saw them, and the last alert given, to tell a trip gone on with a new route.
     private var alertedLegs: List<Transit.Leg>? = null
     private var lastAlert = ""
+    // The ride waited for once seen gone, by its trip (rideGone).
+    private var gone = 0L
     private val watch = object : Runnable {
         override fun run() {
             if (ending) return
@@ -168,6 +174,7 @@ class TripService : Service() {
         // The watch timer stops while the screen sleeps, and the fix can carry the trip past the last stop's
         // window before it runs again: every fix checks first, so "get off" isn't skipped.
         alertIfDue()
+        closeAgain()
         val shell = TripBridge.fix
         if (shell != null) shell(f) else advance()
         post()
@@ -178,6 +185,7 @@ class TripService : Service() {
         val f = Fix(location.latitude, location.longitude, location.fixTime(), location.speed, location.fixAccuracy())
         rough = f
         alertIfDue()
+        closeAgain()
         val shell = TripBridge.fix
         if (shell != null) shell(f) else advance()
         post()
@@ -188,15 +196,32 @@ class TripService : Service() {
     // the stop, where the bus's own position tells the trip where it is.
     private enum class Need(val every: Long, val quality: Int) {
         CLOSE(1_000L, LocationRequestCompat.QUALITY_HIGH_ACCURACY),
+        // On those same steps with the screen off or another app in front, while the rider is still far from the step's
+        // place (farFromStep): a
+        // fix every five seconds, which every alert of a trip still comes in time by.
+        AWAY(5_000L, LocationRequestCompat.QUALITY_BALANCED_POWER_ACCURACY),
         WAITING(60_000L, LocationRequestCompat.QUALITY_BALANCED_POWER_ACCURACY),
         RIDING(120_000L, LocationRequestCompat.QUALITY_LOW_POWER),
     }
     private var need = Need.CLOSE
 
     private fun needNow(): Need {
+        val close = closeNeed()
+        if (close != Need.CLOSE) return close
+        return if (relaxed()) Need.AWAY else Need.CLOSE
+    }
+
+    private fun relaxed(): Boolean {
+        val power = getSystemService(android.os.PowerManager::class.java) ?: return false
+        val (journey, step) = journey() ?: return false
+        val s = journey.steps().getOrNull(step)
+        return farFromStep(s, fix, System.currentTimeMillis() / 1000, power.isInteractive && Checks.onScreen, need == Need.AWAY)
+    }
+
+    private fun closeNeed(): Need {
         val (journey, step) = journey() ?: return Need.CLOSE
         val now = System.currentTimeMillis() / 1000
-        return when (val s = buildSteps(journey.trip, journey.fromLabel, journey.toLabel).getOrNull(step)) {
+        return when (val s = journey.steps().getOrNull(step)) {
             is Step.Wait -> {
                 val (ride, wait) = boardingChoice(s.ride, s.wait, journey.chosen[s.legIndex] ?: 0)
                 val due = journey.resolved.departures(ride, wait, now).map { it.timeUtc }.filter { it >= now - 60 }.minOrNull() ?: ride.dep
@@ -209,6 +234,10 @@ class TripService : Service() {
             else -> Need.CLOSE
         }
     }
+
+    // While the position is asked for less often far from the step's place, each fix says whether that still holds:
+    // the tick that picks the rate sleeps with the screen, and the rider would be at the stop before it ran again.
+    private fun closeAgain() { if (need == Need.AWAY) retune() }
 
     // Asks for the position as often as the step needs, whenever that changes.
     private fun retune() {
@@ -255,8 +284,10 @@ class TripService : Service() {
         val now = System.currentTimeMillis() / 1000
         // An alert whose step is over leaves the shade: the bus boarded or gone, the ride got off, the walk done.
         shownAlert()?.let { shown -> if (!alertStillDue(shown, journey, step, now)) NotificationManagerCompat.from(this).cancel(ALERT_ID) }
+        gone = rideGone(gone, journey.steps(), step, journey.resolved, journey.chosen, latest, now)
         val due = listOfNotNull(
-            replanAlert(journey, step, latest, now),
+            cutLostAlert(journey),
+            replanAlert(journey, step, latest, now, gone),
             leaveAlert(journey, step, latest, now, fired),
             tripAlert(journey, step, latest, now),
             transferAlert(journey, step, TicketStore.kept, now * 1000),
@@ -285,7 +316,7 @@ class TripService : Service() {
     private fun advance() {
         if (TripBridge.journey != null) return
         val (journey, step) = journey() ?: return
-        val steps = buildSteps(journey.trip, journey.fromLabel, journey.toLabel)
+        val steps = journey.steps()
         val now = System.currentTimeMillis() / 1000
         val latest = listOfNotNull(fix, rough).maxByOrNull { it.at }
         var moved = journeyProgress(
@@ -294,7 +325,7 @@ class TripService : Service() {
             journey.fromHere,
         )
         // There, as in the app: the trip shows it's arrived, and ends a little later.
-        if (arrivedAtEnd(steps, moved, journey.resolved, journey.chosen, now, latest, journey.trip.arr)) {
+        if (arrivedAtEnd(steps, moved, journey.resolved, journey.chosen, now, latest, journey.cutTrip().arr)) {
             if (arrivedAt == 0L) arrivedAt = now
             else if (now - arrivedAt >= ARRIVED_END_S) { arrivedAt = 0L; end(); return }
             moved = steps.lastIndex
@@ -310,7 +341,8 @@ class TripService : Service() {
         if (!PayEntry.chosen(this)) return null
         val (journey, step) = journey() ?: return null
         TicketStore.load(this)
-        return tripPay(journey, step, TicketStore.kept, System.currentTimeMillis())
+        val latest = listOfNotNull(fix, TripBridge.fixNow?.invoke()).maxByOrNull { it.at }
+        return tripPay(journey, step, TicketStore.kept, System.currentTimeMillis(), latest)
     }
 
     private fun notice(): TripNotice? {
@@ -549,6 +581,27 @@ class TripService : Service() {
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .build()
     }
+}
+
+// With Kav not looked at, the position is asked for less often once the rider is over AWAY_M from the step's place, and
+// closely again inside AWAY_BACK_M, so a rider standing at the edge doesn't switch at every fix.
+private const val AWAY_M = 500.0
+private const val AWAY_BACK_M = 400.0
+private const val AWAY_FIX_AGE_S = 60L
+private const val AWAY_FIX_ACCURACY_M = 50f
+
+// Whether a trip may ask for the position less often (already: it does now): Kav isn't looked at (the screen is off, or
+// another app is in front and Kav's small window isn't up) and the latest fix, fresh and accurate, is well away from the
+// step's place, where the walk ends or the rider boards or gets off. With no such fix, or on a step with no place, it
+// may not.
+internal fun farFromStep(step: Step?, fix: Fix?, now: Long, watched: Boolean, already: Boolean): Boolean {
+    if (watched || fix == null || now - fix.at > AWAY_FIX_AGE_S || fix.accuracy > AWAY_FIX_ACCURACY_M) return false
+    val place = when (step) {
+        is Step.Walk, is Step.Ride -> step.focus.lastOrNull()
+        is Step.Wait -> step.focus.firstOrNull()
+        else -> null
+    } ?: return false
+    return uk.noammm.kav.ui.metres(fix.lat, fix.lon, place.first, place.second) > if (already) AWAY_BACK_M else AWAY_M
 }
 
 object TripBridge {

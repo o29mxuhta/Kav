@@ -59,6 +59,9 @@ import java.util.Date
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import uk.noammm.kav.ui.cutTrip
+import uk.noammm.kav.ui.endLabel
+import uk.noammm.kav.ui.steps
 
 internal data class Glyph(val mode: Mode?, val here: Boolean = false)
 
@@ -82,6 +85,9 @@ internal data class TripNotice(
     // title's dot a bare time reads as when the notification came.
     val arriveShort: List<String> = emptyList(),
     val arriveTime: String = "",
+    // text for the small picture-in-picture window, which has little room and a chip whose color already says how live
+    // the time is: waiting, the stop and its platform; riding, only the stops left.
+    val brief: String = text,
 ) {
     val max get() = parts.sumOf { it.first }
 }
@@ -102,7 +108,7 @@ private class Run(
 
 private class Say(
     val title: String, val text: String, val chip: String, val glyph: Glyph, val tint: Int,
-    val dueText: String = "", val due: Transit.Departure? = null,
+    val dueText: String = "", val due: Transit.Departure? = null, val brief: String = text,
 )
 
 private fun lengthOf(leg: Transit.Leg): Double =
@@ -124,18 +130,18 @@ private fun along(run: Run, live: Fix?, now: Long): Double {
 // the plan and the live times it has. Extensions are told it too (TripEvents).
 internal fun journeyArrival(journey: ActiveJourney, steps: List<Step>, step: Int, fix: Fix?, now: Long): Long {
     val riding = (steps.getOrNull(step) as? Step.Ride)?.let { boardingChoice(it.ride, it.wait, journey.chosen[it.legIndex] ?: 0).first }
-    return tripArrival(journey.trip, journey.resolved, journey.chosen, riding, fix?.takeIf { it.isFresh(now) }, now)
+    return tripArrival(journey.cutTrip(), journey.resolved, journey.chosen, riding, fix?.takeIf { it.isFresh(now) }, now)
 }
 
 internal fun tripNotice(journey: ActiveJourney, current: Int, fix: Fix?, now: Long, accent: Int): TripNotice? {
-    val steps = buildSteps(journey.trip, journey.fromLabel, journey.toLabel)
+    val steps = journey.steps()
     if (steps.isEmpty()) return null
     val index = current.coerceIn(0, steps.lastIndex)
     val r = journey.resolved
     val live = fix?.takeIf { it.isFresh(now) }
     fun pick(ride: Transit.Leg, wait: Transit.Leg?, legIndex: Int) =
         boardingChoice(ride, wait, journey.chosen[legIndex] ?: 0)
-    val coloured = chosenLegs(journey.trip, journey.chosen)
+    val coloured = chosenLegs(journey.cutTrip(), journey.chosen)
         .filter { it.shape.size >= 2 && it.kind != Transit.LegKind.WALK }
     val tints = routeTints(coloured, r)
     fun colourOf(leg: Transit.Leg) = coloured.indexOfFirst { it === leg }.let { if (it < 0) accent else tints[it].toArgb() }
@@ -200,7 +206,7 @@ internal fun tripNotice(journey: ActiveJourney, current: Int, fix: Fix?, now: Lo
     }
     val lastRide = steps.indexOfLast { it is Step.Ride }
     fun place(stop: Int) = r.stopName(stop)?.takeIf { it.isNotBlank() }
-        ?: if (index > lastRide) journey.toLabel else T("your stop", "התחנה שלכם")
+        ?: if (index > lastRide) journey.endLabel() else T("your stop", "התחנה שלכם")
     val togo = distanceLabel(left)
 
     val say = when (val step = steps[index]) {
@@ -243,15 +249,16 @@ internal fun tripNotice(journey: ActiveJourney, current: Int, fix: Fix?, now: Lo
                 // Another train of the line than the plan's can leave from another platform: its own, when known.
                 val platform = if (dep.tripId == ride.tripId || !r.isTrain(ride)) r.platform(ride, wait)
                     else r.live[Transit.ArrivalKey(ride.fromStop, dep.tripId)]?.platform?.ifBlank { null } ?: dep.platform
+                val where = listOfNotNull(
+                    r.stopName(ride.fromStop)?.takeIf { it.isNotBlank() },
+                    platform.takeIf { it.isNotBlank() }?.let { T("Platform $it", "רציף $it") },
+                )
+                val timed = if (dep.live && r.live[Transit.ArrivalKey(ride.fromStop, dep.tripId)] != null) T("Live", "בזמן אמת") else T("Scheduled", "מתוזמן")
                 Say(
                     "${lineName(ride)} · $leaves",
-                    listOfNotNull(
-                        r.stopName(ride.fromStop)?.takeIf { it.isNotBlank() },
-                        platform.takeIf { it.isNotBlank() }?.let { T("Platform $it", "רציף $it") },
-                        if (dep.live && r.live[Transit.ArrivalKey(ride.fromStop, dep.tripId)] != null) T("Live", "בזמן אמת") else T("Scheduled", "מתוזמן"),
-                    ).joinToString(" · "),
+                    (where + timed).joinToString(" · "),
                     if (mins == 0L) T("now", "עכשיו") else T("$mins min", "$mins דק׳"),
-                    glyph, colourOf(ride), leaves, dep,
+                    glyph, colourOf(ride), leaves, dep, brief = where.joinToString(" · "),
                 )
             }
         }
@@ -294,6 +301,7 @@ internal fun tripNotice(journey: ActiveJourney, current: Int, fix: Fix?, now: Lo
                 "$soon · ${place(ride.toStop)}",
                 T("On ${lineName(ride)} · $stopsText · $timed", "ב${lineName(ride)} · $stopsText · $timed"),
                 soon, Glyph(legMode(ride, r)), colourOf(ride), soon, bus?.departure() ?: Transit.Departure(ride.tripId, ride.arr),
+                brief = stopsText,
             )
         }
         is Step.Taxi -> Say(
@@ -323,6 +331,7 @@ internal fun tripNotice(journey: ActiveJourney, current: Int, fix: Fix?, now: Lo
         say.title, say.text, T("Arrive ${time(arrive)}", "הגעה ב-${time(arrive)}"),
         say.chip, parts, progress, say.glyph, say.tint, dueText = say.dueText, due = say.due, stops = stops,
         arriveShort = if (twelve) listOf(T("Arrive $bare", "הגעה ב-$bare")) else emptyList(), arriveTime = bare,
+        brief = say.brief,
     )
 }
 
@@ -397,7 +406,7 @@ internal fun waitedDeparture(ride: Transit.Leg, wait: Transit.Leg?, r: Transit.R
 // one step, and stay.
 internal fun alertStillDue(key: String, journey: ActiveJourney, current: Int, now: Long): Boolean {
     val leg = key.substringAfter('-').toIntOrNull()
-    val steps = buildSteps(journey.trip, journey.fromLabel, journey.toLabel)
+    val steps = journey.steps()
     val step = steps.getOrNull(current.coerceIn(0, maxOf(steps.lastIndex, 0)))
     fun waiting() = step is Step.Wait && step.legIndex == leg && run {
         val (ride, wait) = boardingChoice(step.ride, step.wait, journey.chosen[step.legIndex] ?: 0)
@@ -424,7 +433,7 @@ private const val LAST_STRETCH_S = 90.0
 private const val TRAFFIC_AHEAD_S = 30 * 60L
 
 internal fun tripAlert(journey: ActiveJourney, current: Int, fix: Fix?, now: Long): TripAlert? {
-    val steps = buildSteps(journey.trip, journey.fromLabel, journey.toLabel)
+    val steps = journey.steps()
     if (steps.isEmpty()) return null
     val r = journey.resolved
     return when (val step = steps[current.coerceIn(0, steps.lastIndex)]) {
@@ -480,7 +489,7 @@ internal fun tripAlert(journey: ActiveJourney, current: Int, fix: Fix?, now: Lon
                 located -> left <= stretch && progress >= total - 1f
                 else -> left <= min(stretch, pathLength(ride.shape) / (total - 1))
             }
-            val stop = r.stopName(ride.toStop) ?: journey.toLabel
+            val stop = r.stopName(ride.toStop) ?: journey.endLabel()
             val jammed = (r.live[Transit.ArrivalKey(ride.toStop, ride.tripId)]?.traffic ?: 0) >= 2
             // "The next stop" only when Kav counted every stop to the rider's. Without their positions it goes by
             // distance or time, and a city's last kilometre can hold two or three stops.

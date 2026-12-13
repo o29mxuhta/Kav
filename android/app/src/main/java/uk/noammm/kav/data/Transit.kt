@@ -206,6 +206,10 @@ object Transit {
         val insideMeters: Int = 0,
         // Of a walk's seconds, the station's own time inside it (a plan's "is"), from its entrance to its platforms.
         val insideSeconds: Int = 0,
+        // A ride's platforms where its plan names them (an extension's plan, "fp" and "tp"): where it is
+        // boarded and where it is left. Live times, once they have a platform, say it after the plan.
+        val platform: String = "",
+        val toPlatform: String = "",
     ) {
         val options get() = alternatives.ifEmpty { listOf(this) }
         // Every line that can take the ride by when it leaves, as a route card lists them: the card's own first of those
@@ -344,14 +348,16 @@ object Transit {
                     // Aged again while the refreshes keep failing: kept as it was made, until its report is too old.
                     a.estimatedFrom > 0 -> (k to a).takeIf { now - a.estimatedFrom <= ESTIMATE_S }
                     a.rtUtc <= 0 || a.sampleUtc > 0 && now - a.sampleUtc <= STALE_LIVE_S -> k to a
-                    a.sampleUtc > 0 && now - a.sampleUtc <= ESTIMATE_S -> k to a.asEstimate(spotEstimateOf(a, now) ?: estimateFrom(a, now))
+                    a.sampleUtc > 0 && now - a.sampleUtc <= ESTIMATE_S ->
+                        k to a.asEstimate(spotEstimateOf(a, now)?.let { heldEstimate(a, now, it) } ?: estimateFrom(a, now))
                     else -> null
                 }
             }.toMap())
 
         // A bus that was still moving at its last report: how long its ride takes from where that pace has brought
-        // it by now, on the timetable's own times (KavLive.spotEstimate). Null when the bus stood still or its route
-        // or trip can't be found, so the plain stale rule (estimateFrom) holds for it.
+        // it by now, on the timetable's own times (KavLive.spotEstimate), which aged() holds to what is sure
+        // (heldEstimate). Null when the bus stood still or its route or trip can't be found, so the plain stale rule
+        // (estimateFrom) holds for it.
         private fun spotEstimateOf(a: Arrival, now: Long): Long? {
             if (!a.hasLocation || a.speed <= 2 || a.firstUtc <= 0) return null
             val route = KavLive.routeOf(a.vehicleId) ?: return null
@@ -381,13 +387,15 @@ object Transit {
                 ?: departures(ride, wait).firstOrNull { it.tripId == ride.tripId && it.platform.isNotBlank() }?.platform
                 ?: wait?.options?.firstOrNull { it.lineId == ride.lineId }?.nextDeps
                     ?.firstOrNull { it.tripId == ride.tripId && it.platform.isNotBlank() }?.platform
+                ?: ride.platform.ifBlank { null }
                 ?: plannedPlatform(ride, ride.fromStop).ifBlank { null }
                 ?: railPlatforms(ride)?.from.orEmpty()
 
         // The platform a train stops at where the rider gets off it, once the live times there have it, else as the
         // railway has it.
         fun alightPlatform(ride: Leg): String =
-            live[ArrivalKey(ride.toStop, ride.tripId)]?.platform?.ifBlank { null } ?: railPlatforms(ride)?.to.orEmpty()
+            live[ArrivalKey(ride.toStop, ride.tripId)]?.platform?.ifBlank { null }
+                ?: ride.toPlatform.ifBlank { null } ?: railPlatforms(ride)?.to.orEmpty()
 
         // The railway's own platforms for a train, once asked (RailPlatforms).
         private fun railPlatforms(ride: Leg): RailPlatforms.Platforms? {
@@ -511,6 +519,13 @@ object Transit {
         val slip = if (a.speed in 0..2) maxOf(0L, age - 60) else 0L
         return a.rtUtc + slip
     }
+
+    // A moving bus's estimate by its last place (KavLive.spotEstimate), held to what is sure. Never earlier than its last
+    // live time: its speed at one moment says little about minutes of road with stops and lights on it, its place can be
+    // read onto the wrong stretch of a road its route takes twice, and a bus shown as arriving while it is still far is one
+    // a rider gives up on. Never later than a bus that stood still all the while would be (estimateFrom).
+    fun heldEstimate(a: Arrival, now: Long, spot: Long): Long =
+        spot.coerceIn(a.rtUtc, a.rtUtc + maxOf(0L, now - a.sampleUtc - 60))
 
     // How far ahead a stop's live times go: Kav's server asks the ministry for its next hour and a half.
     const val LIVE_AHEAD_S = 5400L

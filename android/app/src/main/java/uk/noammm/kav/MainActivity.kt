@@ -96,6 +96,8 @@ import uk.noammm.kav.data.AutoUpdate
 import uk.noammm.kav.ui.*
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import uk.noammm.kav.ui.cutTrip
+import uk.noammm.kav.ui.steps
 
 enum class Tab {
     // Ext: the one extension page the rider pinned as a tab (ExtShown.tab), in the bar only while there is one.
@@ -128,6 +130,24 @@ object Pip {
 
 object PendingLink {
     var plan by mutableStateOf<TripLink.Plan?>(null)
+}
+
+// Text shared to Kav with no link Kav opens: offered to an extension holding link.shared (another app's links, say),
+// once the extensions have started; with none, or none taking it, Kav says there's no trip link in it.
+object PendingShared {
+    var text by mutableStateOf<String?>(null)
+
+    // The last text offered, for Kav's own (Kav.kavAction).
+    @Volatile var offered: String? = null
+
+    // What an extension is told: the text as shared (at most 8,000 characters) and each http(s) link in it, in order.
+    fun args(text: String): org.json.JSONObject {
+        val links = Regex("https?://[^\\s<>\"']+").findAll(text).map { it.value.trimEnd('.', ',', ')', '!', '?') }.distinct().take(20)
+        return org.json.JSONObject().put("text", text.take(8_000)).put("links", org.json.JSONArray(links.toList()))
+    }
+
+    // How long a text shared as Kav starts waits for the extensions to start (Native starts each within 5 seconds).
+    const val WAIT_MS = 6_000L
 }
 
 // The last link an extension holding link.open was told (for Kav's own, Kav.kavAction), and what it's told: the trip
@@ -352,7 +372,7 @@ class MainActivity : ComponentActivity() {
         uk.noammm.kav.data.RideAlerts.language = Prefs.alertLanguage(this)
         uk.noammm.kav.data.GoogleSession.init(this)
         uk.noammm.kav.data.GoogleCrowd.init(this)
-        Prefs.crowdSource(this).let { c -> uk.noammm.kav.data.GoogleCrowd.enabled = c == Prefs.CROWD_GOOGLE; uk.noammm.kav.data.KavCrowd.enabled = c == Prefs.CROWD_KAV }
+        Prefs.applyCrowd(this)
         uk.noammm.kav.ui.StopPhotos.enabled = Prefs.stopPhotos(this)
         Shown.updatePrompts = Prefs.updatePrompts(this)
         Shown.usualLate = Prefs.usualLate(this)
@@ -392,6 +412,7 @@ class MainActivity : ComponentActivity() {
         // A force stop drops the alerts' alarms.
         LineAlerts.reschedule(this)
         LastBus.reschedule(this)
+        LeaveNow.reschedule(this)
         // Updates in the background, which must know when Kav is in front so as not to run then.
         Checks.watch(this)
         setContent {
@@ -516,13 +537,21 @@ class MainActivity : ComponentActivity() {
                     android.widget.Toast.LENGTH_LONG).show()
             null
         }
-        return TripLink.inText(intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()) ?: run {
-            android.widget.Toast.makeText(this, T("There's no trip link in what was shared.", "אין קישור לנסיעה במה ששותף."),
-                android.widget.Toast.LENGTH_LONG).show()
+        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+        return TripLink.inText(text) ?: run {
+            // An extension may open it (link.shared); Shell says there's no trip link when none does.
+            if (!text.isNullOrBlank()) PendingShared.text = text
+            else android.widget.Toast.makeText(this, noTripLink(), android.widget.Toast.LENGTH_LONG).show()
             null
         }
     }
 }
+
+fun noTripLink() = T("There's no trip link in what was shared.", "אין קישור לנסיעה במה ששותף.")
+
+// A destination changed on the way ("Change destination to here" on the ride's stop list): the trip ends at this
+// stop of this leg, the ride's stops after it and the legs after it dropped (ui/Navigate.kt's cutTrip).
+data class DestCut(val leg: Int, val stop: Int)
 
 data class ActiveJourney(
     val trip: Transit.Itinerary,
@@ -530,6 +559,7 @@ data class ActiveJourney(
     val fromLabel: String,
     val toLabel: String,
     val chosen: Map<Int, Int> = emptyMap(),
+    val cut: DestCut? = null,
     // The rider began the trip where it starts: leaving that spot early starts it. A trip from elsewhere waits for its time.
     val fromHere: Boolean = true,
     // The stops on the way it was planned through (a search with "Add a stop"), so it's planned through them again.
@@ -616,7 +646,19 @@ class KavModel(net: Net? = null, ctx: Context? = null) : ViewModel() {
         if (uk.noammm.kav.ext.Actions.take(null, "stop.save") { org.json.JSONObject().put("stops", org.json.JSONArray(keys)) }) return
         saveStopsOwn(ctx, keys)
     }
-    fun saveStopsOwn(ctx: Context, keys: List<String>) { savedStops = keys; Prefs.setSavedStops(ctx, keys); DeparturesWidget.refresh(ctx) }
+    fun saveStopsOwn(ctx: Context, keys: List<String>) {
+        savedStops = keys; Prefs.setSavedStops(ctx, keys)
+        // A stop no longer saved loses its name, so saved again it has none.
+        uk.noammm.kav.data.SavedStopNames.kept(stopNames, keys).takeIf { it != stopNames }?.let { stopNames = it; Prefs.setSavedStopNames(ctx, it) }
+        DeparturesWidget.refresh(ctx)
+    }
+    // The names the rider gave their saved stops, by stop key.
+    var stopNames by mutableStateOf(ctx?.let { Prefs.savedStopNames(it) } ?: emptyMap())
+    fun nameStop(ctx: Context, key: String, name: String) {
+        stopNames = uk.noammm.kav.data.SavedStopNames.named(stopNames, key, name)
+        Prefs.setSavedStopNames(ctx, stopNames)
+        DeparturesWidget.redraw(ctx)
+    }
     var savedLines by mutableStateOf(ctx?.let { Prefs.savedLines(it) } ?: emptyList())
     fun saveLines(ctx: Context, keys: List<String>) {
         if (uk.noammm.kav.ext.Actions.take(null, "line.save") { org.json.JSONObject().put("lines", org.json.JSONArray(keys)) }) return
@@ -624,30 +666,44 @@ class KavModel(net: Net? = null, ctx: Context? = null) : ViewModel() {
     }
     fun saveLinesOwn(ctx: Context, keys: List<String>) { savedLines = keys; Prefs.setSavedLines(ctx, keys) }
 
-    // The trips the rider kept from a trip's page (SavedTrips), read off the phone on first ask.
+    // The trips the rider kept from a trip's page (SavedTrips), in their order. Read off the phone as Kav starts and
+    // after a backup is imported, and written there behind each change, one at a time in the order they were made, so
+    // the files end as the list did.
     var savedTrips by mutableStateOf<List<uk.noammm.kav.data.SavedTrips.Entry>>(emptyList())
-    private var savedTripsRead = false
-    fun savedTrips(ctx: Context): List<uk.noammm.kav.data.SavedTrips.Entry> {
-        if (!savedTripsRead) { savedTrips = uk.noammm.kav.data.SavedTrips.list(ctx); savedTripsRead = true }
-        return savedTrips
+        private set
+    private val savedTripsFiles = Mutex()
+    private suspend fun <T> savedTripsFile(work: () -> T): T = savedTripsFiles.withLock { withContext(Dispatchers.IO) { work() } }
+    fun loadSavedTrips(ctx: Context) {
+        val dir = uk.noammm.kav.data.SavedTrips.dir(ctx)
+        val asked = System.currentTimeMillis()
+        viewModelScope.launch {
+            val onPhone = savedTripsFile { uk.noammm.kav.data.SavedTrips.list(dir) }
+            // One kept while the files were being read is not among them yet.
+            savedTrips = savedTrips.filter { it.id > asked } + onPhone
+        }
     }
-    fun savedTrip(ctx: Context, trip: Transit.Itinerary): uk.noammm.kav.data.SavedTrips.Entry? =
-        savedTrips(ctx).firstOrNull { uk.noammm.kav.data.SavedTrips.keyOf(it.journey.trip) == uk.noammm.kav.data.SavedTrips.keyOf(trip) }
+    fun savedTrip(trip: Transit.Itinerary, fromLabel: String, toLabel: String): uk.noammm.kav.data.SavedTrips.Entry? =
+        savedTrips.firstOrNull { uk.noammm.kav.data.SavedTrips.same(it.journey, trip, fromLabel, toLabel) }
     fun saveTrip(ctx: Context, journey: ActiveJourney) {
-        if (savedTrip(ctx, journey.trip) != null) return
-        uk.noammm.kav.data.SavedTrips.save(ctx, journey)
-        savedTrips = uk.noammm.kav.data.SavedTrips.list(ctx)
+        if (savedTrip(journey.trip, journey.fromLabel, journey.toLabel) != null) return
+        val dir = uk.noammm.kav.data.SavedTrips.dir(ctx)
+        val entry = uk.noammm.kav.data.SavedTrips.Entry(System.currentTimeMillis(), journey)
+        savedTrips = listOf(entry) + savedTrips
+        viewModelScope.launch {
+            // Not kept after all when the phone couldn't write it.
+            if (!savedTripsFile { uk.noammm.kav.data.SavedTrips.save(dir, entry) }) savedTrips = savedTrips.filter { it.id != entry.id }
+        }
     }
     fun removeSavedTrip(ctx: Context, id: Long) {
-        uk.noammm.kav.data.SavedTrips.remove(ctx, id)
-        savedTrips = uk.noammm.kav.data.SavedTrips.list(ctx)
+        val dir = uk.noammm.kav.data.SavedTrips.dir(ctx)
+        savedTrips = savedTrips.filter { it.id != id }
+        viewModelScope.launch { savedTripsFile { uk.noammm.kav.data.SavedTrips.remove(dir, id) } }
     }
-    fun moveSavedTrip(ctx: Context, from: Int, to: Int) {
-        val now = savedTrips.toMutableList()
-        if (from !in now.indices || to !in now.indices) return
-        now.add(to, now.removeAt(from))
-        savedTrips = now
-        uk.noammm.kav.data.SavedTrips.reorder(ctx, now.map { it.id })
+    fun orderSavedTrips(ctx: Context, ids: List<Long>) {
+        val dir = uk.noammm.kav.data.SavedTrips.dir(ctx)
+        savedTrips = ids.mapNotNull { id -> savedTrips.firstOrNull { it.id == id } } + savedTrips.filter { it.id !in ids }
+        val all = savedTrips.map { it.id }
+        viewModelScope.launch { savedTripsFile { uk.noammm.kav.data.SavedTrips.reorder(dir, all) } }
     }
     var lineAlerts by mutableStateOf(ctx?.let { Prefs.lineAlerts(it) } ?: emptyList())
     // The rider adding or deleting a line alert: an extension holding line.alerts.save is told the whole list as it would
@@ -661,6 +717,7 @@ class KavModel(net: Net? = null, ctx: Context? = null) : ViewModel() {
         Prefs.setLineAlerts(ctx, alerts)
         LineAlerts.reschedule(ctx)
         LastBus.reschedule(ctx)
+        LeaveNow.reschedule(ctx)
     }
 
     var stationStop by mutableIntStateOf(-1)
@@ -751,10 +808,13 @@ class KavModel(net: Net? = null, ctx: Context? = null) : ViewModel() {
         prefsVersion++
         favourites = Prefs.favourites(ctx)
         savedStops = Prefs.savedStops(ctx)
+        stopNames = Prefs.savedStopNames(ctx)
         savedLines = Prefs.savedLines(ctx)
+        loadSavedTrips(ctx)
         lineAlerts = Prefs.lineAlerts(ctx)
         LineAlerts.reschedule(ctx)
         LastBus.reschedule(ctx)
+        LeaveNow.reschedule(ctx)
         filters = Prefs.filters(ctx)
         K.accent = Color(Prefs.accent(ctx))
         K.applyTheme(Prefs.look(ctx))
@@ -767,7 +827,7 @@ class KavModel(net: Net? = null, ctx: Context? = null) : ViewModel() {
         uk.noammm.kav.ui.FareFromRavPass.load(ctx)
         uk.noammm.kav.data.RideAlerts.picked = Prefs.alertSources(ctx)
         uk.noammm.kav.data.RideAlerts.language = Prefs.alertLanguage(ctx)
-        Prefs.crowdSource(ctx).let { c -> uk.noammm.kav.data.GoogleCrowd.enabled = c == Prefs.CROWD_GOOGLE; uk.noammm.kav.data.KavCrowd.enabled = c == Prefs.CROWD_KAV }
+        Prefs.applyCrowd(ctx)
         uk.noammm.kav.ui.StopPhotos.enabled = Prefs.stopPhotos(ctx)
         Shown.updatePrompts = Prefs.updatePrompts(ctx)
         Shown.usualLate = Prefs.usualLate(ctx)
@@ -979,7 +1039,7 @@ private fun Root() {
     }
     // A new version is asked of GitHub at each opening. Vela's recipe (fixes for Google that need no update) comes from
     // what the background check (Checks) kept, as does a newer week of the timetable, taken in at the next start.
-    LaunchedEffect(model, Openings.count) { if (BuildConfig.UPDATER) model.loadUpdate(app) }
+    LaunchedEffect(model, Openings.count) { model.loadUpdate(app) }
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             runCatching { Checks.recipesAtOpen(app) }
@@ -1126,10 +1186,12 @@ private fun Shell(model: KavModel) {
         launch { uk.noammm.kav.ui.warmLines(ctx, net, model.here) }
     }
 
+    LaunchedEffect(model) { model.loadSavedTrips(ctx) }
+
     LaunchedEffect(model) {
         withContext(Dispatchers.IO) { JourneyFile.load(ctx) }?.let { (journey, step) ->
             if (model.activeJourney == null) {
-                val last = buildSteps(journey.trip, journey.fromLabel, journey.toLabel).size - 1
+                val last = journey.steps().size - 1
                 model.journeyStep = step.coerceIn(0, last.coerceAtLeast(0))
                 model.activeJourney = journey
             }
@@ -1148,23 +1210,23 @@ private fun Shell(model: KavModel) {
     LaunchedEffect(model) {
         var was: uk.noammm.kav.ext.TripEvents.Seen? = null
         var wasJourney: ActiveJourney? = null
-        var steps: Pair<Transit.Itinerary, List<uk.noammm.kav.ui.Step>>? = null
+        var steps: Triple<Transit.Itinerary, DestCut?, List<uk.noammm.kav.ui.Step>>? = null
         snapshotFlow { Triple(model.activeJourney, model.journeyStep, model.journeyShown) }.collect { (journey, step, shown) ->
             val now = journey?.let { j ->
-                val s = steps?.takeIf { it.first === j.trip }?.second
-                    ?: buildSteps(j.trip, j.fromLabel, j.toLabel).also { steps = j.trip to it }
-                uk.noammm.kav.ext.TripEvents.Seen(j.trip, step, s.lastIndex, shown)
+                val s = steps?.takeIf { it.first === j.trip && it.second == j.cut }?.third
+                    ?: j.steps().also { steps = Triple(j.trip, j.cut, it) }
+                uk.noammm.kav.ext.TripEvents.Seen(j.trip, step, s.lastIndex, shown, j.cut)
             }
             val events = uk.noammm.kav.ext.TripEvents.changes(was, now)
             val before = was; val ended = wasJourney
             was = now; wasJourney = journey
             if (events.isEmpty() || !uk.noammm.kav.ext.Native.listensToTrips()) return@collect
-            val stepsNow = steps?.second.orEmpty()
+            val stepsNow = steps?.third.orEmpty()
             val fix = model.fix
             withContext(Dispatchers.Default) {
                 for (e in events) runCatching {
                     val json = if (e == "end" && ended != null && before != null)
-                        uk.noammm.kav.ext.TripEvents.json(e, ended, before.step, buildSteps(ended.trip, ended.fromLabel, ended.toLabel),
+                        uk.noammm.kav.ext.TripEvents.json(e, ended, before.step, ended.steps(),
                             uk.noammm.kav.ext.TripEvents.reason(before), before.shown, fix)
                     else if (journey != null) uk.noammm.kav.ext.TripEvents.json(e, journey, step, stepsNow, shown = shown, fix = fix)
                     else null
@@ -1258,6 +1320,17 @@ private fun Shell(model: KavModel) {
             model.openLinkOwn(plan)
         }
     }
+    LaunchedEffect(model) {
+        snapshotFlow { PendingShared.text }.collect { text ->
+            if (text == null) return@collect
+            PendingShared.text = null
+            PendingShared.offered = text
+            // Shared as Kav starts: its extensions may still be starting.
+            withContext(Dispatchers.IO) { uk.noammm.kav.ext.ExtApp.awaitStarted(PendingShared.WAIT_MS) }
+            if (uk.noammm.kav.ext.Actions.take(ctx, "link.shared") { PendingShared.args(text) }) return@collect
+            android.widget.Toast.makeText(ctx, noTripLink(), android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(model, model.activeJourney?.trip) {
@@ -1295,10 +1368,11 @@ private fun Shell(model: KavModel) {
     }
     LaunchedEffect(model.activeJourney?.trip) {
         val journey = model.activeJourney ?: return@LaunchedEffect
-        val steps = buildSteps(journey.trip, journey.fromLabel, journey.toLabel)
         var arrivedAt = 0L
         while (true) {
             val current = model.activeJourney?.takeIf { it.trip === journey.trip } ?: break
+            // Read with the journey each pass: a destination changed on the way (ActiveJourney.cut) shortens these.
+            val steps = current.steps()
             val now = System.currentTimeMillis() / 1000
             val next = journeyProgress(
                 steps, model.journeyStep, current.resolved, current.chosen,
@@ -1306,7 +1380,7 @@ private fun Shell(model: KavModel) {
                 current.fromHere,
             )
             // There: the trip shows it's arrived, and ends a little later, as its End trip would.
-            if (arrivedAtEnd(steps, next, current.resolved, current.chosen, now, model.stepFix, current.trip.arr)) {
+            if (arrivedAtEnd(steps, next, current.resolved, current.chosen, now, model.stepFix, current.cutTrip().arr)) {
                 model.journeyStep = steps.lastIndex
                 if (arrivedAt == 0L) arrivedAt = now
                 else if (now - arrivedAt >= ARRIVED_END_S) { model.activeJourney = null; break }
@@ -1594,8 +1668,8 @@ internal fun ImportPrompt(model: KavModel) {
             // A failed import fades in over what the import does, in red, and the dialog eases to its new height.
             uk.noammm.kav.ui.ChangingText(
                 failed ?: T(
-                    "It replaces your saved places, trip history and settings.",
-                    "הוא מחליף את המקומות השמורים, היסטוריית הנסיעות וההגדרות שלכם.",
+                    "It replaces your saved places, trips, searches and settings.",
+                    "הוא מחליף את המקומות השמורים, הנסיעות, החיפושים וההגדרות שלכם.",
                 ),
             ) { said -> Text(said, fontSize = 14.sp, color = if (said == failed) K.critical else K.dim, lineHeight = 20.sp) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(K.gap2)) {
@@ -1707,6 +1781,10 @@ private fun TabBar(model: KavModel) {
                         on, interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                         indication = null, role = Role.Tab,
                     ) {
+                        // The second tap of a double tap on a sheet's button (Done), which the bar is back under as the
+                        // sheet goes down, was meant for the sheet: not a tab's.
+                        val doubleTap = android.view.ViewConfiguration.getDoubleTapTimeout() + android.view.ViewConfiguration.getTapTimeout()
+                        if (uk.noammm.kav.ui.Sheets.justClosed(SystemClock.uptimeMillis(), doubleTap.toLong())) return@selectable
                         // An extension holding "tab.open" goes first (ext/Actions.kt).
                         if (uk.noammm.kav.ext.Actions.take(null, "tab.open") { org.json.JSONObject().put("tab", t.name.lowercase()) }) return@selectable
                         model.openTab(t)
@@ -1828,6 +1906,19 @@ private const val FRESH_SLACK_NS = 5_000_000_000L
 
 private fun Location.within(m: Float) = hasAccuracy() && accuracy in 0f..m
 
+// Which of the fixes a route's start was given it takes once it has waited waitedMs, or null to wait on. Each fix by
+// how accurate it is, in meters, below 0 for one that doesn't say. One within GOOD_FIX_M is taken at once; from
+// SETTLE_AFTER_MS on the most accurate within SETTLE_FIX_M is, and at the timeout the most accurate within
+// FALLBACK_FIX_M.
+internal fun startFix(accuracies: List<Float>, waitedMs: Long): Int? {
+    val limit = when {
+        waitedMs >= LOCATE_TIMEOUT_MS -> FALLBACK_FIX_M
+        waitedMs >= SETTLE_AFTER_MS -> SETTLE_FIX_M
+        else -> GOOD_FIX_M
+    }
+    return accuracies.indices.filter { accuracies[it] in 0f..limit }.minByOrNull { accuracies[it] }
+}
+
 // Map previews may start with a cached fix. Route endpoints need an accurate fix from now or the last two minutes,
 // or, if the phone can't give one, the best rough one it gave (see SETTLE_FIX_M).
 // Cancelling removes the listener and timers without reporting failure.
@@ -1854,26 +1945,21 @@ fun requestLocationOnce(
         reported = true
         onResult(l.latitude to l.longitude)
     }
-    // For a route's start: the most accurate rough fix so far, used if no GOOD_FIX_M one comes in time.
-    var fallback: Location? = null
-    fun keep(l: Location) {
-        if (l.within(FALLBACK_FIX_M) && l.accuracy < (fallback?.accuracy ?: Float.MAX_VALUE)) fallback = l
-    }
+    // For a route's start: every fix it was given, the phone's recent ones first, for startFix to choose from.
+    val given = mutableListOf<Location>()
+    fun chosen(waitedMs: Long) = startFix(given.map { if (it.hasAccuracy()) it.accuracy else -1f }, waitedMs)?.let { given[it] }
     if (!requireFresh) {
         lastKnown(ctx)?.takeIf { System.currentTimeMillis() / 1000 - it.fixTime() in 0..RECENT_FIX_S }?.let { offer(it, false) }
     } else {
         // A precise fix from the last two minutes is as good as a new one, and plans without waiting for the GPS. The
         // most accurate of what each provider last had: the newest alone is often a rough network fix that came in
         // after a good GPS one, and the GPS one was then never looked at.
-        val recent = lastKnownFixes(ctx).filter { System.currentTimeMillis() / 1000 - it.fixTime() in 0..RECENT_FIX_S }
-        recent.filter { it.within(GOOD_FIX_M) }.minByOrNull { it.accuracy }
-            ?.let { onResult(it.latitude to it.longitude); return {} }
-        recent.forEach { keep(it) }
+        given += lastKnownFixes(ctx).filter { System.currentTimeMillis() / 1000 - it.fixTime() in 0..RECENT_FIX_S }
+        chosen(0)?.let { onResult(it.latitude to it.longitude); return {} }
     }
 
     var done = false
     val handler = Handler(Looper.getMainLooper())
-    var settled = false
     var listener: LocationListenerCompat? = null
     fun stop(failed: Boolean = false) {
         if (done) return
@@ -1891,11 +1977,8 @@ fun requestLocationOnce(
         override fun onLocationChanged(location: Location) {
             if (done || location.elapsedRealtimeNanos !in started - FRESH_SLACK_NS..SystemClock.elapsedRealtimeNanos()) return
             if (requireFresh) {
-                when {
-                    location.within(GOOD_FIX_M) -> finish(location)
-                    settled && location.within(SETTLE_FIX_M) -> finish(location)
-                    else -> keep(location)
-                }
+                given += location
+                chosen((SystemClock.elapsedRealtimeNanos() - started) / 1_000_000)?.let { finish(it) }
                 return
             }
             if (location.within(GOOD_FIX_M)) stop()
@@ -1918,18 +2001,15 @@ fun requestLocationOnce(
     }
     if (!any) {
         // Nothing to listen to, but a rough fix from the last two minutes still beats failing.
-        val rough = fallback
+        val rough = chosen(LOCATE_TIMEOUT_MS)
         if (rough != null) finish(rough) else stop(failed = true)
         return {}
     }
     // The handler is this request's own, so removeCallbacksAndMessages in stop() clears just these two.
-    if (requireFresh) handler.postDelayed({
-        settled = true
-        fallback?.takeIf { it.within(SETTLE_FIX_M) }?.let { finish(it) }
-    }, SETTLE_AFTER_MS)
+    if (requireFresh) handler.postDelayed({ chosen(SETTLE_AFTER_MS)?.let { finish(it) } }, SETTLE_AFTER_MS)
     handler.postDelayed({
-        val rough = fallback
-        if (requireFresh && rough != null) finish(rough) else stop(failed = true)
+        val rough = chosen(LOCATE_TIMEOUT_MS)
+        if (rough != null) finish(rough) else stop(failed = true)
     }, LOCATE_TIMEOUT_MS)
     return { stop() }
 }
@@ -2146,6 +2226,11 @@ object Prefs {
     fun dropWidgetStop(ctx: Context, id: Int) { store(ctx).edit().remove("widgetStop.$id").apply() }
     fun setSavedStops(ctx: Context, keys: List<String>) =
         store(ctx).edit().putString("savedStops", org.json.JSONArray(keys).toString()).apply()
+    // The names the rider gave saved stops (SavedStopNames), beside the list of them.
+    fun savedStopNames(ctx: Context): Map<String, String> =
+        uk.noammm.kav.data.SavedStopNames.read(store(ctx).getString(uk.noammm.kav.data.SavedStopNames.KEY, null))
+    fun setSavedStopNames(ctx: Context, names: Map<String, String>) =
+        store(ctx).edit().putString(uk.noammm.kav.data.SavedStopNames.KEY, uk.noammm.kav.data.SavedStopNames.json(names)).apply()
 
     fun savedLines(ctx: Context): List<String> = strings(ctx, "savedLines")
     fun setSavedLines(ctx: Context, keys: List<String>) =
@@ -2166,6 +2251,16 @@ object Prefs {
         val now = System.currentTimeMillis() / 1000
         o.keys().asSequence().toList().forEach { if (o.optLong(it) < now) o.remove(it) }
         store(ctx).edit().putString("alertsQuiet", o.put(id.toString(), until).toString()).apply()
+    }
+    // The departures a When to leave alert has told of (LeaveNow.kt), newest last. alerts: the ones there are, so what
+    // a deleted one told of goes.
+    fun leaveTold(ctx: Context, id: Long): List<String> = runCatching {
+        org.json.JSONObject(store(ctx).getString("leaveTold", "{}")!!).optJSONArray(id.toString())?.let { a -> List(a.length()) { a.getString(it) } }
+    }.getOrNull().orEmpty()
+    fun setLeaveTold(ctx: Context, id: Long, told: List<String>, alerts: Set<Long>) {
+        val o = runCatching { org.json.JSONObject(store(ctx).getString("leaveTold", "{}")!!) }.getOrDefault(org.json.JSONObject())
+        o.keys().asSequence().toList().forEach { if (it.toLongOrNull() !in alerts) o.remove(it) }
+        store(ctx).edit().putString("leaveTold", o.put(id.toString(), org.json.JSONArray(told)).toString()).apply()
     }
 
     fun accent(ctx: Context): Int = store(ctx).getInt("accent", DefaultAccent.toArgb())
@@ -2262,6 +2357,14 @@ object Prefs {
     internal fun crowdFromGoogle(on: Boolean): String = if (on) CROWD_GOOGLE else CROWD_OFF
     fun crowdSource(ctx: Context): String = crowdOf(store(ctx).getString("crowdSource", null))
     fun setCrowdSource(ctx: Context, c: String) = store(ctx).edit().putString("crowdSource", c).apply()
+    // Who's asked, as the choice has it. A train's meter shows Israel Railways' own prediction (RailCrowd) under either
+    // source, from answers the railway already gives Kav, so no one more is asked for it.
+    fun applyCrowd(ctx: Context) {
+        val c = crowdSource(ctx)
+        uk.noammm.kav.data.KavCrowd.enabled = c == CROWD_KAV
+        uk.noammm.kav.data.GoogleCrowd.enabled = c == CROWD_GOOGLE
+        uk.noammm.kav.data.RailCrowd.enabled = c != CROWD_OFF
+    }
     // Where they come from (Source.ALERTS): Kav's server until another is picked.
     // The alerts' source picked in each of Kav's languages (RideAlerts.source); a language with none takes its default.
     fun alertSources(ctx: Context): Map<String, Source> = Lang.entries.mapNotNull { l ->
@@ -2279,14 +2382,13 @@ object Prefs {
     fun confirmEndTrip(ctx: Context): Boolean = store(ctx).getBoolean("confirmEndTrip", true)
     fun setConfirmEndTrip(ctx: Context, on: Boolean) = store(ctx).edit().putBoolean("confirmEndTrip", on).apply()
 
-    // Both off in the F-Droid build (BuildConfig.UPDATER), which F-Droid updates.
-    fun updatePrompts(ctx: Context): Boolean = BuildConfig.UPDATER && store(ctx).getBoolean("updatePrompts", true)
+    fun updatePrompts(ctx: Context): Boolean = store(ctx).getBoolean("updatePrompts", true)
     fun setUpdatePrompts(ctx: Context, on: Boolean) = store(ctx).edit().putBoolean("updatePrompts", on).apply()
     fun usualLate(ctx: Context): Boolean = store(ctx).getBoolean("usualLate", true)
     fun setUsualLate(ctx: Context, on: Boolean) = store(ctx).edit().putBoolean("usualLate", on).apply()
     // Kav downloading new versions by itself, to install when the rider says so (Checks, AutoUpdate): on unless turned
     // off, for riders from before it too.
-    fun autoUpdate(ctx: Context): Boolean = BuildConfig.UPDATER && store(ctx).getBoolean("autoUpdate", true)
+    fun autoUpdate(ctx: Context): Boolean = store(ctx).getBoolean("autoUpdate", true)
     fun setAutoUpdate(ctx: Context, on: Boolean) = store(ctx).edit().putBoolean("autoUpdate", on).apply()
 
     fun spokenAlerts(ctx: Context): Boolean = store(ctx).getBoolean("spokenAlerts", false)
@@ -2588,6 +2690,7 @@ object Prefs {
             .put("recents", arr("recents"))
             .put("recentLines", arr(RECENT_LINES))
             .put("savedStops", arr("savedStops"))
+            .put(uk.noammm.kav.data.SavedStopNames.KEY, uk.noammm.kav.data.SavedStopNames.backup(s.getString(uk.noammm.kav.data.SavedStopNames.KEY, null)))
             .put("savedLines", arr("savedLines"))
             .put("lineAlerts", arr("lineAlerts"))
             .put("lang", lang(ctx).code)
@@ -2652,6 +2755,7 @@ object Prefs {
         for (key in listOf("favourites", "trips", "recents", RECENT_LINES, "savedStops", "savedLines", "lineAlerts")) {
             o.optJSONArray(key)?.let { e.putString(key, it.toString()) }
         }
+        uk.noammm.kav.data.SavedStopNames.restored(o)?.let { e.putString(uk.noammm.kav.data.SavedStopNames.KEY, it) }
         if (o.has("lang")) e.putString("lang", o.optString("lang"))
         o.optString("stopNames").takeIf { it == "en" || it == "he" }?.let { e.putString("stopNames", it) }
         if (o.has("accent")) e.putInt("accent", o.optInt("accent"))

@@ -7,7 +7,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
@@ -21,7 +20,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
@@ -39,7 +37,6 @@ import uk.noammm.kav.data.Transit
 import uk.noammm.kav.data.SavedTrips
 import java.text.SimpleDateFormat
 import java.util.Date
-import java.util.Locale
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.foundation.shape.CircleShape
@@ -47,7 +44,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.zIndex
 import androidx.compose.animation.core.animateFloat
 
 @Composable
@@ -68,49 +64,50 @@ internal fun HomeScreen(
     var creating by remember { mutableStateOf(false) }
     var allTrips by remember { mutableStateOf(false) }
     var allSaved by remember { mutableStateOf(false) }
-    val savedTrips = model.savedTrips(ctx)
+    // The page of kept trips opened to change them, from the card's Edit.
+    var editSaved by remember { mutableStateOf(false) }
+    val savedTrips = model.savedTrips
     androidx.activity.compose.BackHandler(allTrips || allSaved) { allTrips = false; allSaved = false }
     androidx.compose.animation.AnimatedContent(
         targetState = allTrips to allSaved, modifier = Modifier.fillMaxSize(),
         transitionSpec = { if (targetState.first || targetState.second) forward() else backward() }, label = "recentTrips",
     ) { (history, savedPage) ->
     if (savedPage) {
-        // Held until it lifts, a kept trip drags past its neighbours into a new place; the order is the rider's from
-        // then on (SavedTrips.reorder).
-        var dragging by remember { mutableStateOf(-1) }
-        var dy by remember { mutableFloatStateOf(0f) }
-        var rowPx by remember { mutableFloatStateOf(1f) }
-        val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
-        fun drag(amount: Float) {
-            dy += amount
-            val at = dragging
-            if (at < 0) return
-            if (dy > rowPx / 2 && at < savedTrips.lastIndex) { model.moveSavedTrip(ctx, at, at + 1); dragging = at + 1; dy -= rowPx }
-            else if (dy < -rowPx / 2 && at > 0) { model.moveSavedTrip(ctx, at, at - 1); dragging = at - 1; dy += rowPx }
-        }
+        // In the rider's own order. A row opens its trip; Edit gives each row its X and, as the saved stops have, a
+        // handle to move it by, so a trip is never removed by a tap that missed its row. Back ends editing first,
+        // unless the page was opened for it: then it was one step from Home, and Back is one step to it.
+        var arranging by remember { mutableStateOf(editSaved) }
+        androidx.activity.compose.BackHandler(arranging && !editSaved) { arranging = false }
+        val arrange = rememberArranging(savedTrips.map { it.id }) { model.orderSavedTrips(ctx, it) }
+        val rows = arrange.order.mapNotNull { id -> savedTrips.firstOrNull { it.id == id } }
+        // The last one removed leaves nothing to list.
+        LaunchedEffect(savedTrips.isEmpty()) { if (savedTrips.isEmpty()) allSaved = false }
         Column(Modifier.fillMaxSize().background(K.bg)) {
-            ScreenHeader(T("Saved trips", "נסיעות שמורות"), back = { allSaved = false })
+            ScreenHeader(T("Saved trips", "נסיעות שמורות"), back = { allSaved = false }) {
+                ChangingText(if (arranging) T("Done", "סיום") else T("Edit", "עריכה")) {
+                    Text(it, style = K.type.caption, color = K.accentInk,
+                        modifier = Modifier.clip(K.capsule).clickable(role = Role.Button) { arranging = !arranging; editSaved = false }
+                            .heightIn(min = 48.dp).wrapContentHeight().padding(horizontal = K.gap2))
+                }
+            }
             LazyColumn(Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = K.gap4, end = K.gap4, top = K.gap2, bottom = K.gap6 + LocalBottomBarInset.current)) {
-                items(savedTrips.size) { index ->
-                    val slot by rememberUpdatedState(index)
-                    val lifted = dragging == index
-                    Box(Modifier.groupItem(first = index == 0, last = index == savedTrips.lastIndex, inset = RECENT_INSET)
-                        .zIndex(if (lifted) 1f else 0f)
-                        .graphicsLayer { translationY = if (lifted) dy else 0f }
-                        .onSizeChanged { rowPx = it.height.toFloat().coerceAtLeast(1f) }
-                        .pointerInput(savedTrips.size) {
-                            detectDragGesturesAfterLongPress(
-                                onDragStart = {
-                                    dragging = slot; dy = 0f
-                                    haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                },
-                                onDragEnd = { dragging = -1; dy = 0f },
-                                onDragCancel = { dragging = -1; dy = 0f },
-                            ) { change, amount -> change.consume(); drag(amount.y) }
-                        }) {
-                        SavedTripRow(savedTrips[index], onClick = { allSaved = false; onSavedTrip(savedTrips[index]) },
-                            onRemove = { model.removeSavedTrip(ctx, savedTrips[index].id) })
+                items(rows.size, key = { rows[it].id }) { index ->
+                    val entry = rows[index]
+                    val lift = arrange.lift(entry.id)
+                    Box(listMotion(quick = true, glide = arrange.held != entry.id).arranged(arrange, entry.id, lift)) {
+                        SavedTripRow(
+                            entry, Modifier.groupItem(first = index == 0, last = index == rows.lastIndex, inset = RECENT_INSET)
+                                .background(K.surfaceRaised.copy(alpha = lift)),
+                            onClick = if (arranging) null else ({ allSaved = false; onSavedTrip(entry) }),
+                        ) {
+                            if (arranging) {
+                                Icon(Icons.Rounded.Close, contentDescription = T("Remove ${entry.journey.toLabel}", "הסרת ${entry.journey.toLabel}"), tint = K.textTertiary,
+                                    modifier = Modifier.size(48.dp).clip(CircleShape)
+                                        .clickable(role = Role.Button) { model.removeSavedTrip(ctx, entry.id) }.padding(12.dp))
+                                if (rows.size > 1) ArrangeHandle(arrange, entry.id, entry.journey.toLabel)
+                            }
+                        }
                     }
                 }
             }
@@ -140,7 +137,7 @@ internal fun HomeScreen(
     // The map at the top (MapPicture.kt), the glass of the places' tiles over it, and paying under Settings, which goes
     // with the map as the list scrolls.
     // The old Home (before 5.2's map), switched in Settings > Look (OldHome).
-    remember { OldHome.load(ctx) }
+    remember { OldHome.load(ctx); HomeOrder.load(ctx) }
     val mapShown = ext == null && !OldHome.on && HomeMap.shown(ctx, model.here)
     val mapLiquid = rememberLiquidBackdrop()
     val payButton = !OldHome.on && (Shown.payments || PayMode.lost.isNotEmpty() || PayMode.offer)
@@ -216,34 +213,34 @@ internal fun HomeScreen(
                     return@LazyColumn
                 }
                 ext?.let { extHomeStrip(it) }
-                // Home's cards in the rider's order (Settings > Look > Home; HomeOrder.kt), each extension's card its
-                // own row. The map stays on top; the old look keeps the default order.
-                HomeOrder.load(ctx)
+                // Home's cards in the rider's order (HomeOrder.kt), each extension's card a card of its own. The map
+                // and the places stay on top; the old look keeps the default order.
                 val homeExt = homeSlotIds()
                 // Extension tickets and their ride history stay on Home after the payment extension is switched off.
                 // The card only with something in it: tickets or rides.
                 val showPay = Shown.payments || PayMode.lost.isNotEmpty() || PayMode.offer
+                // The places stay under the map, over its foot, whatever the order of the cards.
+                item(key = "favourites") { KavPart("home.places", favourites, { JSONObject() }) {
+                  CompositionLocalProvider(LocalLiquidBackdrop provides if (mapShown) mapLiquid else null) {
+                    FavouriteStrip(
+                        favourites,
+                        // A trip to a saved place goes by the name it was saved under, with where it is under that.
+                        onPick = { f -> f.place?.let { onFavourite(f.named(it)) } ?: onSetFavourite(f) },
+                        onAdd = { creating = true },
+                        onEdit = { editing = it },
+                        horizontalPadding = 0.dp,
+                        onReorder = { save(it) },
+                        onRemove = { f -> save(favourites.filter { it.id != f.id }) },
+                        glass = mapShown,
+                    )
+                  }
+                } }
                 fun section(id: String) {
                     when (id) {
-                        HomeOrder.FAVOURITES -> item(key = "favourites") { KavPart("home.places", favourites, { JSONObject() }) {
-                          CompositionLocalProvider(LocalLiquidBackdrop provides if (mapShown) mapLiquid else null) {
-                            FavouriteStrip(
-                                favourites,
-                                // A trip to a saved place goes by the name it was saved under, with where it is under that.
-                                onPick = { f -> f.place?.let { onFavourite(f.named(it)) } ?: onSetFavourite(f) },
-                                onAdd = { creating = true },
-                                onEdit = { editing = it },
-                                horizontalPadding = 0.dp,
-                                onReorder = { save(it) },
-                                onRemove = { f -> save(favourites.filter { it.id != f.id }) },
-                                glass = mapShown,
-                            )
-                          }
-                        } }
                         // Each card comes, goes and moves with a fade and a glide: a trip starting or ending, the first recent trip.
                         HomeOrder.TRIP -> {
                             model.activeJourney?.let { journey -> item(key = "journey") {
-                                KavPart("home.journey", journey, { JSONObject().put("trip", Slots.trip(journey.trip, journey.resolved)) }, ownGap = true) {
+                                KavPart("home.journey", journey, { JSONObject().put("trip", Slots.trip(journey.cutTrip(), journey.resolved)) }, ownGap = true) {
                                     Box(listMotion().padding(top = K.gap4)) { JourneyCard(model, journey, onResume) }
                                 }
                             } }
@@ -260,49 +257,53 @@ internal fun HomeScreen(
                             }
                         }
                         // Its caption and See all inside the card, as the suggestions card has its pages' captions.
-                        HomeOrder.RECENT -> { if (recentTrips.isNotEmpty() || savedTrips.isNotEmpty()) item(key = "recent") { KavPart("home.recent", recentTrips, { JSONObject() }, ownGap = true) {
-                    Column(listMotion().padding(top = K.gap4).fillMaxWidth()) {
-                    if (recentTrips.isNotEmpty()) Column(Modifier.fillMaxWidth().panel(K.rCard)
-                        .animateContentSize(androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 500f))) {
-                        Row(Modifier.fillMaxWidth()) {
-                            Text(T("Recent trips", "נסיעות אחרונות"), style = K.type.caption, color = K.textSecondary,
-                                modifier = Modifier.weight(1f).padding(start = K.gap4, end = K.gap2, top = K.gap4, bottom = K.gap1))
-                            // As tall as the caption's row, so the trips sit where the suggestions card's rows do.
-                            if (recentTrips.size > 3) Text(
-                                T("See all", "הכול"), style = K.type.caption, color = K.accentInk,
-                                modifier = Modifier.clip(RoundedCornerShape(K.rTile)).clickable(role = Role.Button) { allTrips = true }
-                                    .padding(start = K.gap2, end = K.gap4, top = K.gap4, bottom = K.gap1),
-                            )
+                        HomeOrder.RECENT -> if (recentTrips.isNotEmpty()) item(key = "recent") { KavPart("home.recent", recentTrips, { JSONObject() }, ownGap = true) {
+                            Column(listMotion().padding(top = K.gap4).fillMaxWidth().panel(K.rCard)
+                                .animateContentSize(androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 500f))) {
+                                Row(Modifier.fillMaxWidth()) {
+                                    Text(T("Recent trips", "נסיעות אחרונות"), style = K.type.caption, color = K.textSecondary,
+                                        modifier = Modifier.weight(1f).padding(start = K.gap4, end = K.gap2, top = K.gap4, bottom = K.gap1))
+                                    // As tall as the caption's row, so the trips sit where the suggestions card's rows do.
+                                    if (recentTrips.size > 3) Text(
+                                        T("See all", "הכול"), style = K.type.caption, color = K.accentInk,
+                                        modifier = Modifier.clip(RoundedCornerShape(K.rTile)).clickable(role = Role.Button) { allTrips = true }
+                                            .padding(start = K.gap2, end = K.gap4, top = K.gap4, bottom = K.gap1),
+                                    )
+                                }
+                                recentTrips.take(if (model.activeJourney != null) 2 else 3).forEachIndexed { i, trip ->
+                                    if (i > 0) Separator(RECENT_INSET)
+                                    RecentTripRow(trip) { onTrip(trip) }
+                                }
+                            }
+                        } }
+                        // The trips the rider kept, the first few: the page with all of them is where one is removed
+                        // and they are put in order, so the card always leads to it, ready to change them when it
+                        // already shows them all.
+                        HomeOrder.SAVED -> if (savedTrips.isNotEmpty()) item(key = "saved") {
+                            val shown = if (model.activeJourney != null) 2 else 3
+                            Column(listMotion().padding(top = K.gap4).fillMaxWidth().panel(K.rCard)
+                                .animateContentSize(androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 500f))) {
+                                Row(Modifier.fillMaxWidth()) {
+                                    Text(T("Saved trips", "נסיעות שמורות"), style = K.type.caption, color = K.textSecondary,
+                                        modifier = Modifier.weight(1f).padding(start = K.gap4, end = K.gap2, top = K.gap4, bottom = K.gap1))
+                                    Text(
+                                        if (savedTrips.size > shown) T("See all", "הכול") else T("Edit", "עריכה"), style = K.type.caption, color = K.accentInk,
+                                        modifier = Modifier.clip(RoundedCornerShape(K.rTile)).clickable(role = Role.Button) { editSaved = savedTrips.size <= shown; allSaved = true }
+                                            .padding(start = K.gap2, end = K.gap4, top = K.gap4, bottom = K.gap1),
+                                    )
+                                }
+                                savedTrips.take(shown).forEachIndexed { i, entry ->
+                                    if (i > 0) Separator(RECENT_INSET)
+                                    SavedTripRow(entry, onClick = { onSavedTrip(entry) })
+                                }
+                            }
                         }
-                        recentTrips.take(if (model.activeJourney != null) 2 else 3).forEachIndexed { i, trip ->
-                            if (i > 0) Separator(RECENT_INSET)
-                            RecentTripRow(trip) { onTrip(trip) }
-                        }
-                    }
-                    if (savedTrips.isNotEmpty()) Column(Modifier.fillMaxWidth()
-                        .padding(top = if (recentTrips.isNotEmpty()) K.gap4 else 0.dp).panel(K.rCard)) {
-                        Row(Modifier.fillMaxWidth()) {
-                            Text(T("Saved trips", "נסיעות שמורות"), style = K.type.caption, color = K.textSecondary,
-                                modifier = Modifier.weight(1f).padding(start = K.gap4, end = K.gap2, top = K.gap4, bottom = K.gap1))
-                            if (savedTrips.size > 3) Text(
-                                T("See all", "הכול"), style = K.type.caption, color = K.accentInk,
-                                modifier = Modifier.clip(RoundedCornerShape(K.rTile)).clickable(role = Role.Button) { allSaved = true }
-                                    .padding(start = K.gap2, end = K.gap4, top = K.gap4, bottom = K.gap1),
-                            )
-                        }
-                        savedTrips.take(if (model.activeJourney != null) 2 else 3).forEachIndexed { i, entry ->
-                            if (i > 0) Separator(RECENT_INSET)
-                            SavedTripRow(entry, onClick = { onSavedTrip(entry) })
-                        }
-                    }
-                    }
-                } } }
                         else -> if (id.startsWith("ext:")) item(key = id) {
                             HomeSlot(model, id.removePrefix("ext:"), listMotion())
                         }
                     }
                 }
-                for (id in if (OldHome.on) HomeOrder.defaults(homeExt) else HomeOrder.effective(homeExt)) section(id)
+                for (id in if (OldHome.on) HomeOrder.defaults(homeExt) else HomeOrder.order(HomeOrder.saved, homeExt)) section(id)
             }
             }
         }
@@ -371,7 +372,7 @@ private val RECENT_INSET = K.gap4 + 24.dp + K.gap3
 internal fun RecentTripRow(trip: RecentTrip, onClick: () -> Unit) {
     ListRow(
         trip.to.name,
-        subtitle = trip.from?.name?.takeUnless { it in SAVED_STARTS }?.let { T("from ", "מ־") + it }
+        subtitle = trip.from?.name?.takeUnless { it in SAVED_STARTS }?.let { T("from $it", heJoin("מ", it, "־")) }
             ?: T("from Current location", "מהמיקום הנוכחי"),
         value = tripWhen(trip.at),
         leading = { Icon(Icons.Rounded.Schedule, contentDescription = null, tint = K.textTertiary, modifier = Modifier.size(24.dp)) },
@@ -380,38 +381,38 @@ internal fun RecentTripRow(trip: RecentTrip, onClick: () -> Unit) {
     )
 }
 
-// A kept trip's row: where to, from where, and the times it leaves and arrives; on the page with all of them, an X
-// takes it out of the kept ones.
+// A kept trip's row: where to, and the way there as the latest route's row draws it (RouteLine), which is what was
+// kept. No time: the trip is planned again for now when opened, and a bare time here would read as when it was kept.
+// The place's name wraps in full, since two kept trips can differ only in how their names end.
 @Composable
-internal fun SavedTripRow(entry: SavedTrips.Entry, onClick: () -> Unit, onRemove: (() -> Unit)? = null) {
+internal fun SavedTripRow(entry: SavedTrips.Entry, modifier: Modifier = Modifier, onClick: (() -> Unit)?, trailing: (@Composable () -> Unit)? = null) {
     val journey = entry.journey
-    val clock = SimpleDateFormat(CLOCK, Locale.US)
-    ListRow(
-        journey.toLabel,
-        subtitle = journey.fromLabel.takeUnless { it in SAVED_STARTS }?.let { T("from ", "מ־") + it }
-            ?: T("from Current location", "מהמיקום הנוכחי"),
-        value = "${clock.format(Date(journey.trip.dep * 1000))} – ${clock.format(Date(journey.trip.arr * 1000))}",
-        leading = { Icon(Icons.Rounded.Star, contentDescription = null, tint = K.textTertiary, modifier = Modifier.size(24.dp)) },
-        trailing = onRemove?.let { remove ->
-            {
-                Icon(Icons.Rounded.Close, contentDescription = T("Remove", "הסרה"), tint = K.textTertiary,
-                    modifier = Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = remove).padding(12.dp))
-            }
-        },
-        onClick = onClick,
-        chevron = false,
-    )
+    Row(
+        modifier.fillMaxWidth().heightIn(min = 64.dp)
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .padding(horizontal = K.gap4, vertical = K.gap3),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(K.gap3),
+    ) {
+        Icon(Icons.Rounded.Star, contentDescription = null, tint = K.textTertiary, modifier = Modifier.size(24.dp))
+        Column(Modifier.weight(1f)) {
+            Text(journey.toLabel, style = K.type.body, color = K.text)
+            Box(Modifier.padding(top = 2.dp)) { RouteLine(journey) }
+        }
+        trailing?.invoke()
+    }
 }
 
+// When a trip was searched, in Israel's time as every other time Kav shows, wherever the phone's clock is set to.
 private fun tripWhen(at: Long): String {
-    val now = java.util.Calendar.getInstance()
-    val then = java.util.Calendar.getInstance().apply { timeInMillis = at }
+    val now = java.util.Calendar.getInstance(ISRAEL)
+    val then = java.util.Calendar.getInstance(ISRAEL).apply { timeInMillis = at }
     fun sameDay() = now.get(java.util.Calendar.YEAR) == then.get(java.util.Calendar.YEAR) &&
         now.get(java.util.Calendar.DAY_OF_YEAR) == then.get(java.util.Calendar.DAY_OF_YEAR)
-    if (sameDay()) return SimpleDateFormat(CLOCK, Locale.US).format(Date(at))
+    if (sameDay()) return clockFormat().format(Date(at))
     now.add(java.util.Calendar.DAY_OF_YEAR, -1)
     if (sameDay()) return T("Yesterday", "אתמול")
-    return SimpleDateFormat("d MMM", T.locale).format(Date(at))
+    return SimpleDateFormat("d MMM", T.locale).apply { timeZone = ISRAEL }.format(Date(at))
 }
 
 @Composable
@@ -424,8 +425,8 @@ private fun JourneyCard(model: KavModel, journey: ActiveJourney, onResume: () ->
             kotlinx.coroutines.delay(15_000)
         }
     }
-    val steps = remember(journey.trip, journey.fromLabel, journey.toLabel) {
-        buildSteps(journey.trip, journey.fromLabel, journey.toLabel)
+    val steps = remember(journey.trip, journey.fromLabel, journey.toLabel, journey.cut) {
+        journey.steps()
     }
     val current = model.journeyStep.coerceIn(0, steps.lastIndex)
     val pager = rememberPagerState(initialPage = current) { steps.size }
@@ -438,7 +439,7 @@ private fun JourneyCard(model: KavModel, journey: ActiveJourney, onResume: () ->
         Row(Modifier.fillMaxWidth().padding(horizontal = K.gap4), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(T("Current trip", "הנסיעה הנוכחית"), style = K.type.caption)
-                Text(T("To ${journey.toLabel}", "אל ${journey.toLabel}"), style = K.type.headline,
+                Text(T("To ${journey.endLabel()}", "אל ${journey.endLabel()}"), style = K.type.headline,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             // Just the play mark, no circle around it; still a full 48 to the touch.
@@ -467,8 +468,9 @@ private fun JourneyCard(model: KavModel, journey: ActiveJourney, onResume: () ->
                     report = { model.openReport(it) },
                     // Paying for the ride as the trip's own page has it, an extension's ride.pay part too.
                     pay = Shown.payments,
-                    tripArgs = { JSONObject().put("trip", uk.noammm.kav.ext.Slots.trip(journey.trip, journey.resolved)) },
-                    navParts = false)
+                    tripArgs = { JSONObject().put("trip", uk.noammm.kav.ext.Slots.trip(journey.cutTrip(), journey.resolved)) },
+                    navParts = false,
+                    arrive = liveArrival(journey.cutTrip(), steps, current, journey.resolved, journey.chosen, model.fix, now))
             }
         }
         // The dots in the middle; back to the step on now, from another, at the end of the same row.

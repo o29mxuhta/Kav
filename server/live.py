@@ -1393,6 +1393,11 @@ RAILWAY_IDS = {
     17090: 8600, 17092: 8700, 17094: 8800, 17096: 9000, 17098: 9100, 17100: 9200, 17102: 9800, 17104: 4900, 17106: 9600,
     17108: 9650, 17109: 9700, 17110: 1240, 17111: 1280, 17112: 1260, 17113: 1250, 17114: 3310, 17115: 1840, 17116: 1820,
     17117: 1400, 17118: 680, 17119: 6150, 17120: 6900, 17121: 2940, 17122: 2960, 17123: 1220}
+# Each station's platform islands, by the railway's ids: the pairs of platforms the railway's journeys change trains
+# across as one island (isSamePlatformIsland), over every change of its trips between 45 pairs of stations on 10
+# December 2026 (829 changes; a pair it ever marked otherwise isn't one). A train's own platform is one too.
+RAILWAY_ISLANDS = {2100: ((2, 3),), 2800: ((2, 3),), 3500: ((3, 4), (5, 6)), 3700: ((1, 2), (3, 4)), 4900: ((3, 4),),
+                   5000: ((5, 6),), 7300: ((3, 4),), 8800: ((2, 3),)}
 # Pairs of the railway's stations (from, to) whose answers carry every train the ministry runs, each on its own run: a
 # station before the other on its way. These 20 are the fewest found over every pair of stations on a day's runs.
 RAILWAY_PAIRS = ((3700, 4600), (4900, 4600), (2300, 2100), (2100, 2300), (8800, 3900), (3900, 4300), (300, 400), (400, 300),
@@ -4060,6 +4065,11 @@ DAY_LEAN = 120
 # From one train to another, at least this long, the walk to the other platform included: three minutes to change
 # platforms at any station.
 TRAIN_CHANGE = 180
+# Across a platform island the railway's own timetable changes trains in less: two minutes at Tel Aviv HaHagana, from
+# platform 4 to 3 (Bat Yam Komemiyut to Lod, every train from 05:45 on 10 December 2026: changes_kept() had left them
+# all out, for routes getting there 6 to 12 minutes later). ISLAND_CHANGE at the least, where the railway's platforms
+# for the two runs (railway_platform()) are one island at the station (RAILWAY_ISLANDS).
+ISLAND_CHANGE = 120
 # The rider's planner settings, the plan path's /as/<letters>: one letter each for the walking pace (s slow, f fast),
 # walking (l less, m "I don't mind walking"), changes (f fewer) and the time at the stop (t tight, r relaxed). Any other
 # letter, one left out, or none at all is the usual (n), and a trip with only the usual is planned as without them.
@@ -4199,6 +4209,8 @@ LAST_DAY_WINDOW, LAST_DAY_BY = "PT14H", 9
 # How far back from the time arriving by a time looks: the planner's own window can find no way at all where there are
 # three (Haifa to Nazareth by 18:30).
 ARRIVE_WINDOW = "PT2H"
+# The same as seconds, and LAST_DAY_WINDOW's (plan_answer()'s further()).
+ARRIVE_SPAN, LAST_DAY_SPAN = 2 * 3600, 14 * 3600
 # Leaving at a time with nothing to ride in the planner's own window (it took 50 minutes there), the same question over
 # three hours, in what is left of LAST_DAY_BY, to find a later bus. At night only up to the morning
 # (morning_after()), whose own question finds its routes.
@@ -4802,7 +4814,7 @@ def itineraries(doc, stops, lines, agencies, alike=False):
         in_stations(legs, inside, stations, metres)
         walk_at_pace(legs, inside)
         lean_first(legs)
-        if not legs or not changes_kept(legs, lines):
+        if not legs or not changes_kept(legs, lines, stops):
             continue
         found.append({"dep": legs[0]["dep"], "arr": legs[-1]["arr"], "cost": node["generalizedCost"], "rides": rides,
                       "walk": sum(l["arr"] - l["dep"] for l in legs if l["k"] == "w"), "legs": legs})
@@ -4922,19 +4934,35 @@ def walk_at_pace(legs, inside=None):
         leg["arr"] += shift
 
 
-def changes_kept(legs, lines=None):
+def changes_kept(legs, lines=None, stops=None):
     """Whether every change still leaves LEAST_CHANGE between getting to the stop and boarding, and from one train to
-    another its TRAIN_CHANGE."""
+    another its TRAIN_CHANGE, or ISLAND_CHANGE across a platform island (across())."""
     train = lambda leg: ((lines or {}).get(leg.get("line")) or [None] * 7)[6] == 2
     rode = None
     for i, leg in enumerate(legs):
         if leg["k"] == "r":
             if rode is not None and leg["dep"] - legs[i - 1]["arr"] < spare(2):
                 return False
-            if rode is not None and train(rode) and train(leg) and leg["dep"] - rode["arr"] < TRAIN_CHANGE:
+            if rode is not None and train(rode) and train(leg) and leg["dep"] - rode["arr"] < TRAIN_CHANGE \
+                    and not (leg["dep"] - rode["arr"] >= ISLAND_CHANGE and across(rode, leg, stops)):
                 return False
             rode = leg
     return True
+
+
+def across(rode, leg, stops):
+    """Whether a train ridden comes in where the next train is boarded, across the platform from it: the railway's
+    platforms for the two runs (railway_platform(), by their numbers, the headsigns) the same, or one island at the
+    station (RAILWAY_ISLANDS). False where its timetable isn't at hand or doesn't say."""
+    code = lambda s: str(((stops or {}).get(s) or [s])[0])
+    here = code(rode["stops"][-1]) if rode.get("stops") else None
+    if not here or not leg.get("stops") or code(leg["stops"][0]) != here or not here.isdigit():
+        return False
+    came = railway_platform(rode.get("head") or "", here, rode["arr"])
+    goes = railway_platform(leg.get("head") or "", here, leg["dep"])
+    if not came or not goes:
+        return False
+    return came == goes or any({came, goes} == {str(a), str(b)} for a, b in RAILWAY_ISLANDS.get(RAILWAY_IDS.get(int(here)), ()))
 
 
 ALTERNATIVE_STOP = """s%d: stop(id: "1:%s") { stoptimesForPatterns(startTime: %d, timeRange: %d, numberOfDepartures: 6,
@@ -6610,6 +6638,16 @@ WEIGHED_WINDOW = "PT40M"
 # Beside them, the routes list's own question with WEIGHED_SLACK at every change instead of half a minute: the
 # connections with time to spare, which the planner drops beside a tight one setting out later or arriving sooner.
 WEIGHED_SLACK = "PT3M"
+# Arriving by a time and the last way tonight, the same: the routes list's question again with WEIGHED_SLACK at every
+# change, beside it. The planner searches those backwards from the time, and its backward search keeps no train's
+# transfer time (prepare.py's TRAIN_CHANGE): it changes trains with a minute to spare and drops beside it the same
+# trains with time to change, which changes_kept() then leaves out, so no train route with a change is left (arriving
+# by 09:40 at Rishon LeZion Moshe Dayan from Herzliya on a Wednesday: no 08:41 train changing at Tel Aviv Savidor to
+# the 09:09, for routes leaving half an hour sooner). Its routes that change trains join the routes list's answer (its
+# others would only crowd the list with buses the planner had no trouble with), if they come within WEIGHED_BY seconds
+# of the trip being asked for, or SPARED_LEAST after that answer; never later than a second before the other lines'
+# questions are given up (PLAN_BY), which the answer still has to ask and leave by.
+SPARED, SPARED_LEAST = True, 2
 
 
 def same_line(route, lines):
@@ -6659,6 +6697,28 @@ def weighed_answers(frm, to, when, modes, at, ask=None, bans=WEIGHED_BANS, by=WE
     finally:
         asking.shutdown(wait=False)
     return docs
+
+
+def train_change(edge):
+    """Whether a route of OpenTripPlanner's answer changes from one train to another."""
+    rides = [l["mode"] for l in edge["node"]["legs"] if l["mode"] not in ("WALK", "BICYCLE", "CAR")]
+    return any(a == b == "RAIL" for a, b in zip(rides, rides[1:]))
+
+
+def spared_wait(started, until, now):
+    """The seconds the spared question's answer is still waited for at now, the routes list's own having come: the trip
+    was asked for at started, and its answer leaves by until."""
+    return max(0, min(max(SPARED_LEAST, WEIGHED_BY - (now - started)), until - 1 - now))
+
+
+def with_train_changes(doc, other):
+    """doc, OpenTripPlanner's answer, with other's routes that change trains after its own (the same routes twice are
+    left to choose())."""
+    edges = [e for e in ((other.get("data") or {}).get("planConnection") or {}).get("edges") or [] if train_change(e)]
+    mine = ((doc.get("data") or {}).get("planConnection") or {})
+    if not edges or "edges" not in mine:
+        return doc
+    return dict(doc, data=dict(doc["data"], planConnection=dict(mine, edges=(mine["edges"] or []) + edges)))
 
 
 def shown_order(it):
@@ -6957,7 +7017,7 @@ OFFICIAL_TRIP = """k%d: trip(id: "1:%s") { stoptimesForDate(serviceDate: "%s") {
   scheduledDeparture realtimeArrival realtimeDeparture realtime } }"""
 
 
-def on_kavs_times(found, when, lines, ask):
+def on_kavs_times(found, when, lines, ask, stops=None):
     """The official planner's routes at Kav's own times: each ride on its trip as the predicted timetable runs it (its
     next departures too), the walks as long as they were. A route whose first ride has gone by when, whose changes no
     longer leave Kav's margins (changes_kept()), or with a trip the predicted timetable doesn't run so, is left out."""
@@ -7017,7 +7077,7 @@ def on_kavs_times(found, when, lines, ask):
             leg.update({"dep": t[0], "arr": t[1], "sdep": t[2], "sarr": t[3], "live": t[4], "next": nxt})
         # A walk first is leaned FIRST_LEAN (lean_at_night() sets it out at when at the soonest); a ride first (from a
         # station's platform) has no lean: gone by when, it's gone.
-        if legs[0]["dep"] + (FIRST_LEAN if legs[0]["k"] != "r" else 0) < when or not changes_kept(legs, lines):
+        if legs[0]["dep"] + (FIRST_LEAN if legs[0]["k"] != "r" else 0) < when or not changes_kept(legs, lines, stops):
             continue
         out.append(dict(it, legs=legs, dep=legs[0]["dep"], arr=legs[-1]["arr"]))
     return out
@@ -7025,7 +7085,7 @@ def on_kavs_times(found, when, lines, ask):
 
 def plan_answer(doc, when, arrive, ask=None, more=None, frm=None, to=None, again=None, last=None, morning=None,
                 earlier=None, reluctant=None, wider=None, official=None, direct=None, weighed=None, rested=None, off=None,
-                now=None, until=None, soonest=None):
+                now=None, until=None, soonest=None, further=None):
     """Kav's answer: the routes list from doc, OpenTripPlanner's answer for it; and from more, its answers for the
     other kinds of question (plan_kinds, and "taxi" for leaving now), the sections shown besides, each route
     marked with its section's id. again(routes) asks the routes list's question again without those routes. last: for
@@ -7039,14 +7099,15 @@ def plan_answer(doc, when, arrive, ask=None, more=None, frm=None, to=None, again
     off: rest_end() for the time asked, the days off the routes are tagged after. until: when the other lines' questions
     are given up (alternatives()). soonest() asks the routes list's question leaving from now (arriving by a time still
     ahead that no route leaving from now gets there by), each route then tagged how many minutes late it gets there.
+    further() asks the routes list's question over the whole time from now to then, up to LAST_DAY_WINDOW, asked first.
     A rider's walking and changes are weighed last (answer_for()): the list is built as the usual's, from the same answers."""
     own = rider()
     return as_rider(own[0] + "nn" + own[3], answer_for, own, doc, when, arrive, ask, more, frm, to, again, last, morning,
-                    earlier, reluctant, wider, official, direct, weighed, rested, off, now, until, soonest)
+                    earlier, reluctant, wider, official, direct, weighed, rested, off, now, until, soonest, further)
 
 
 def answer_for(own, doc, when, arrive, ask, more, frm, to, again, last, morning, earlier, reluctant, wider, official,
-               direct, weighed, rested, off, now, until, soonest):
+               direct, weighed, rested, off, now, until, soonest, further=None):
     """plan_answer() for a rider whose walking and changes are own's, rider() having their pace and time at the stop and
     the usual's walking and changes: the list is the usual's for the same planner answers, their own route joins it
     (rider_route()), it is in their order, and its lead is one kept() lets lead where the usual leads."""
@@ -7119,6 +7180,17 @@ def answer_for(own, doc, when, arrive, ask, more, frm, to, again, last, morning,
     # now instead, leaving at a time, each tagged how late it gets there (late_by); none at all rather than one gone.
     upcoming, asked_by = arrive and last is None and now is not None and when > now, when
     late_by = None
+    # Before that, the time to be there further ahead than the planner's own window reaches back (ARRIVE_WINDOW), with
+    # no route in it: the same question back over the whole time from now to then, for the last routes that still get
+    # there by it (by 05:30 on a Friday from Herzliya to Rishon LeZion Moshe Dayan, Thursday night's last; by 18:00 on a
+    # Friday, Friday afternoon's), not the routes leaving now, which got there half a day early.
+    if upcoming and further is not None and not any(i["rides"] for i in picks):
+        try:
+            got = [i for i in itineraries(further(), stops, lines, agencies) if i["rides"]]
+            if got:
+                picks = choose(got, when, arrive, lines, stops, last=last, now=now)
+        except Exception as e:
+            log("planner failed further back:", repr(e))
     if upcoming and soonest is not None and not any(i["rides"] for i in picks):
         try:
             got = [i for i in itineraries(soonest(), stops, lines, agencies) if i["rides"]]
@@ -7146,7 +7218,7 @@ def answer_for(own, doc, when, arrive, ask, more, frm, to, again, last, morning,
         try:
             have = {signature(i, lines, stops) for i in picks}
             fresh = [i for i in itineraries(official(), stops, lines, agencies) if i["rides"] and signature(i, lines, stops) not in have]
-            timed = on_kavs_times(choose(fresh, when, arrive, lines, stops, most=2 * MOST_SHOWN), when, lines, ask) if fresh else []
+            timed = on_kavs_times(choose(fresh, when, arrive, lines, stops, most=2 * MOST_SHOWN), when, lines, ask, stops) if fresh else []
             also += timed
             for it in choose(timed, when, arrive, lines, stops) if timed else []:
                 if len(picks) + len(added) < MOST_SHOWN and signature(it, lines, stops) not in have:
@@ -9059,11 +9131,23 @@ class Handler(BaseHTTPRequestHandler):
             like = asking.submit(as_rider, rider()[0] + "nn" + rider()[3], weighed_answers, frm, to, when, allowed, at, by=WEIGHED_BY - 0.5,
                                  main=lambda wait: main_answer.result(timeout=wait))
             asking.shutdown(wait=False)
+        sparing = None
+        if SPARED and arrive:
+            spared = plan_variables(frm, to, when, arrive, allowed, "main", via, window, at=at)
+            spared["prefs"]["transit"]["transfer"]["slack"] = WEIGHED_SLACK
+            asking = ThreadPoolExecutor(1)
+            sparing = asking.submit(ask_planner, spared)
+            asking.shutdown(wait=False)
         try:
             doc, more = ask_all(frm, to, when, arrive, allowed, way == "n", via, window, at, main_answer.set_result)
         except Exception as e:
             log("planner failed:", repr(e))
             return self.answer(503, {"error": "the planner didn't answer"})
+        if sparing is not None:
+            try:
+                doc = with_train_changes(doc, sparing.result(timeout=spared_wait(started, until, time.time())))
+            except Exception as e:
+                log("planner failed on the spared question:", repr(e))
         if rest and not any(i["rides"] for i in itineraries(doc, {}, {}, {})):
             ask_rest()
         again = lambda routes: ask_planner(plan_variables(frm, to, when, arrive, allowed, "main", via, window, routes, at))
@@ -9102,6 +9186,15 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 asking.shutdown(wait=False)
 
+        def further():
+            """Arriving by a time: the routes list's question back over the whole time from when the trip was asked for to
+            then, up to LAST_DAY_WINDOW, in what is left of LAST_DAY_BY."""
+            left = LAST_DAY_BY - (time.time() - started)
+            span = min(int(when - started), LAST_DAY_SPAN)
+            if left < 1 or span <= ARRIVE_SPAN:
+                raise TimeoutError("no time left" if left < 1 else "no further back")
+            return ask_planner(plan_variables(frm, to, when, True, allowed, "main", via, "PT%dS" % span, (), at), left)
+
         def found_too():
             """The extra questions' answers that came in time: the weighed ones, then the next morning's."""
             got = []
@@ -9121,7 +9214,8 @@ class Handler(BaseHTTPRequestHandler):
                                      (lambda: ask_planner(plan_variables(frm, to, when, arrive, allowed, "main", via, DIRECT_WINDOW, (),
                                                                          at, transfers=0))) if way in "nd" and not via else None,
                                      found_too if like or dawning else None, rested=rested if rest else None, off=off,
-                                     now=started if arrive else None, until=until, soonest=soonest if way == "a" else None))
+                                     now=started if arrive else None, until=until, soonest=soonest if way == "a" else None,
+                                     further=further if way == "a" else None))
 
     def line(self, number, fresh, now):
         """Every bus on the routes that carry this number, and those routes."""

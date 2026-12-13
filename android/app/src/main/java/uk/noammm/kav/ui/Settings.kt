@@ -51,7 +51,6 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import uk.noammm.kav.BuildConfig
 import uk.noammm.kav.KavModel
 import uk.noammm.kav.PendingBackup
 import uk.noammm.kav.Prefs
@@ -101,8 +100,8 @@ fun SettingsScreen(model: KavModel, active: Boolean = true, onClose: () -> Unit)
 
     // Each part is a row saying what it's set to, and opens on its own page.
     var page by rememberSaveable { mutableStateOf<String?>(null) }
-    // The Home-cards order sheet (fork; ImNoammm/Kav issue #190): opened from the Look page, hosted beside the other
-    // sheets below. Inside the page's scrolling Column its own scroll had no height to measure against and crashed.
+    // Arranging Home's cards (HomeOrder.kt), opened from the Look page. A sheet, so it sits beside the page rather than
+    // inside its scrolling column.
     var reorder by remember { mutableStateOf(false) }
     LaunchedEffect(active) { if (!active) { page = null; choosing = false; reorder = false } }
     LaunchedEffect(SettingsNav.wanted) { SettingsNav.wanted?.let { page = it; SettingsNav.wanted = null } }
@@ -167,14 +166,15 @@ fun SettingsScreen(model: KavModel, active: Boolean = true, onClose: () -> Unit)
                     onSelect = { i -> OldHome.load(ctx); OldHome.set(ctx, i == 1) },
                 )
             }
-            // The order of Home's cards, extensions' cards their own rows (fork; ImNoammm/Kav issue #190). The new
-            // look only: the old look keeps its fixed order (Home.kt).
-            if (!OldHome.on) {
-                ListRow(
-                    T("Arrange home cards", "סידור כרטיסי הבית"),
-                    subtitle = T("What comes first, including extensions' cards", "מה מופיע קודם, כולל כרטיסים של תוספים"),
-                    onClick = { reorder = true },
-                )
+            // The new Home's cards in the rider's order; the old one keeps its own, so it has no such row.
+            AnimatedVisibility(
+                !OldHome.on,
+                enter = expandVertically(spring(dampingRatio = 1f, stiffness = 500f)) + fadeIn(tween(200, delayMillis = 60)),
+                exit = shrinkVertically(spring(dampingRatio = 1f, stiffness = 500f)) + fadeOut(tween(120)),
+            ) {
+                ListGroup(Modifier.padding(top = K.gap2)) {
+                    row { ListRow(T("Arrange cards", "סידור הכרטיסים"), onClick = { reorder = true }) }
+                }
             }
             Sub(T("Color", "צבע"))
             AccentPicker { Prefs.setAccent(ctx, it.toArgb()) }
@@ -231,9 +231,9 @@ fun SettingsScreen(model: KavModel, active: Boolean = true, onClose: () -> Unit)
                 ?: T(" · no ads, analytics or account", " · בלי פרסומות, אנליטיקה או חשבון")),
     ) {
         Spacer(Modifier.height(K.gap1))
-        if (BuildConfig.UPDATER) UpdateSection(model)
+        UpdateSection(model)
         Column(Modifier.fillMaxWidth().padding(horizontal = K.gap3)) {
-            if (BuildConfig.UPDATER) AutomaticUpdates()
+            AutomaticUpdates()
             BackupSection(model)
             HelpSection()
         }
@@ -1007,7 +1007,9 @@ internal fun AlertsChoice() {
 }
 
 // How busy each ride usually is: from Kav's server, by the Ministry of Transport's count of Rav-Kav taps (KavCrowd); from
-// Google Maps' page for its boarding stop (GoogleCrowd); or not shown. Each choice says what goes where.
+// Google Maps' page for its boarding stop (GoogleCrowd); or not shown. Each choice says what goes where. Under either
+// source a train shows Israel Railways' own prediction for it (RailCrowd), which comes in answers the railway already
+// gives Kav.
 @Composable
 internal fun CrowdChoice() {
     val ctx = LocalContext.current
@@ -1016,12 +1018,12 @@ internal fun CrowdChoice() {
     val server = if (KavLive.server == KavLive.KAV_SERVER) T("Kav's server", "השרת של Kav") else T("Your server", "השרת שלכם")
     val said = when (crowd) {
         Prefs.CROWD_KAV -> T(
-            "How busy the line usually is at this hour, from counts of Rav-Kav taps. $server learns which lines you look at.",
-            "כמה עמוס הקו בדרך כלל בשעה הזו, לפי ספירת תיקופי רב-קו. $server יודע אילו קווים אתם מסתכלים עליהם.",
+            "How busy the line usually is at this hour, from counts of Rav-Kav taps. $server learns which lines you look at. A train shows Israel Railways' own prediction.",
+            "כמה עמוס הקו בדרך כלל בשעה הזו, לפי ספירת תיקופי רב-קו. $server יודע אילו קווים אתם מסתכלים עליהם. לרכבת מוצגת התחזית של רכבת ישראל.",
         )
         Prefs.CROWD_GOOGLE -> T(
-            "Google Maps' prediction. Google sees the stop you board at and your IP address.",
-            "התחזית של Google Maps. Google רואה את תחנת העלייה ואת כתובת הIP שלכם.",
+            "Google Maps' prediction. Google sees the stop you board at and your IP address. A train shows Israel Railways' own prediction.",
+            "התחזית של Google Maps. Google רואה את תחנת העלייה ואת כתובת הIP שלכם. לרכבת מוצגת התחזית של רכבת ישראל.",
         )
         else -> T("Nothing is shown, and no one is asked.", "לא מוצג דבר, ואף אחד לא נשאל.")
     }
@@ -1031,8 +1033,7 @@ internal fun CrowdChoice() {
         { i ->
             crowd = Prefs.CROWDS[i]
             Prefs.setCrowdSource(ctx, crowd)
-            GoogleCrowd.enabled = crowd == Prefs.CROWD_GOOGLE
-            uk.noammm.kav.data.KavCrowd.enabled = crowd == Prefs.CROWD_KAV
+            Prefs.applyCrowd(ctx)
         },
     )
 }
@@ -1886,7 +1887,7 @@ private fun providersToKav(ctx: android.content.Context, scope: kotlinx.coroutin
     RideAlerts.source = Source.KAV; Prefs.setAlertSource(ctx, Source.KAV)
     RideAlerts.language = "auto"; Prefs.setAlertLanguage(ctx, "auto")
     if (TripShare.server != KavLive.KAV_SERVER) { TripShare.picked = Source.KAV; Prefs.setShareServer(ctx, Source.KAV) }
-    Prefs.setCrowdSource(ctx, Prefs.CROWD_KAV); uk.noammm.kav.data.KavCrowd.enabled = true; GoogleCrowd.enabled = false
+    Prefs.setCrowdSource(ctx, Prefs.CROWD_KAV); Prefs.applyCrowd(ctx)
     Prefs.setTimetableUpdates(ctx, true); Prefs.setTimetableOnMobile(ctx, false)
     KavLive.recheck.trySend(Unit)
     val app = ctx.applicationContext
@@ -2331,6 +2332,11 @@ private fun Credits() {
                         "Color ‏(MapTiler, OpenMapTiles, Mapbox, CARTO, Maputnik), גופני Noto ‏(SIL Open Font License). " +
                         "מספרי הדרכים מצוירים כתמרורי מספר הדרך של משרד התחבורה.",
                 ),
+            )
+            Absent(
+                T("Font", "גופן"),
+                T("Open Sans, by The Open Sans Project Authors (SIL Open Font License).",
+                    "‏Open Sans, מאת The Open Sans Project Authors ‏(SIL Open Font License)."),
             )
             Absent(
                 T("Buses", "אוטובוסים"),

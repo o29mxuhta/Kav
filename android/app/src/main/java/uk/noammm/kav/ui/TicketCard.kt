@@ -47,15 +47,25 @@ import uk.noammm.kav.data.Tickets
 internal object TicketView {
     fun supported(sdk: Int = Build.VERSION.SDK_INT) = sdk >= Build.VERSION_CODES.R
 
-    // A ticket for a ride on the trip page: its kind, its line where both are known, paid around the ride's time.
-    fun matches(t: Ticket, section: RavPass.Section, line: String?, dep: Long): Boolean {
+    // A ticket for a ride on the trip page: its kind, its line where both are known, paid around the ride's time. A train
+    // entrance still open goes with every train ride, whenever it was paid: one entrance is all the trains until the exit,
+    // changes and a later train than planned included (callers only pass tickets not yet over). Where the ticket says the
+    // bus it was paid on and Kav knows the ride's bus (its live vehicle), the same plate; else, where both know the
+    // boarding stop, the same stop. So a second bus of the same line soon after, or the same line back from the other side
+    // of the street, isn't shown the first bus's ticket. plate: the ride's bus, as KavLive.plateOf writes it; stop: its
+    // boarding stop's ministry code.
+    fun matches(t: Ticket, section: RavPass.Section, line: String?, dep: Long, plate: String? = null, stop: Int? = null): Boolean {
         val kind = when (t.kind) {
             TicketScreens.Kind.BUS -> RavPass.Section.BUS
             TicketScreens.Kind.TRAIN_ENTRANCE, TicketScreens.Kind.TRAIN_EXIT -> RavPass.Section.TRAIN
             TicketScreens.Kind.LIGHT_RAIL -> RavPass.Section.LIGHT_RAIL
         }
         if (kind != section) return false
+        if (t.kind == TicketScreens.Kind.TRAIN_ENTRANCE) return true
         if (t.line != null && !line.isNullOrBlank() && t.line != line) return false
+        val ridePlate = plate?.filter(Char::isDigit)?.ifEmpty { null }
+        if (t.plate != null && ridePlate != null) { if (t.plate != ridePlate) return false }
+        else if (t.stop != null && stop != null && t.stop != stop) return false
         return (t.paidAt ?: t.shownAt ?: t.readAt) in (dep - 60 * Ticket.MINUTE)..(dep + 60 * Ticket.MINUTE)
     }
 
@@ -166,8 +176,6 @@ internal object TicketRides {
     private var of: Net? = null
     private val found = HashMap<String, TicketRide>()
     private fun key(t: Ticket) = listOf(t.key, t.line, t.from, t.to).joinToString("\u0000")
-    private val spaces = Regex("\\s+")
-    private val slash = Regex(" ?/ ?")
 
     @Synchronized fun cached(net: Net, t: Ticket): TicketRide? = if (of === net) found[key(t)] else null
 
@@ -178,22 +186,56 @@ internal object TicketRides {
         return ride
     }
 
-    // A stop named as Rav-Pass names it: the timetable's name (Hebrew or English), with or without ", its town".
-    fun named(net: Net, text: String): List<Int> {
-        fun norm(s: String) = s.trim().replace(spaces, " ").replace(slash, "/").lowercase()
-        val want = norm(text)
-        val out = ArrayList<Int>()
+    // Every stop by the names Rav-Pass may write for it, made once for each timetable: its name and its name with ", its
+    // town", in Hebrew and English, as norm writes them, each to its stops in the timetable's order. Looking a name up is
+    // then one map read, where going through every stop's names again for each ticket card cost a few hundred thousand
+    // regular-expression matches (each with native memory of its own) and, with several cards at once, ran out of it.
+    private var namesOf: Net? = null
+    private var names: Map<String, IntArray> = emptyMap()
+
+    @Synchronized private fun names(net: Net): Map<String, IntArray> {
+        if (namesOf === net) return names
+        val all = HashMap<String, MutableList<Int>>(net.nStops * 4)
+        fun add(key: String, s: Int) {
+            val list = all.getOrPut(key) { ArrayList(1) }
+            if (list.lastOrNull() != s) list += s
+        }
         for (s in 0 until net.nStops) {
             val town = net.cityOf[s]
             for ((name, city) in listOf(net.name[s] to net.city.getOrElse(town) { "" },
                 net.nameEn.getOrElse(s) { "" } to net.cityEn.getOrElse(town) { "" })) {
                 if (name.isEmpty()) continue
                 val n = norm(name)
-                if (want == n || city.isNotEmpty() && want == "$n, ${norm(city)}") { out += s; break }
+                add(n, s)
+                if (city.isNotEmpty()) add("$n, ${norm(city)}", s)
             }
         }
-        return out
+        names = all.mapValues { it.value.toIntArray() }
+        namesOf = net
+        return names
     }
+
+    // As Rav-Pass's words are compared: no spaces at the ends, each run of spaces one space, no space around a slash, and in
+    // lower case. Written out rather than with regular expressions, which allocate native memory on every call.
+    internal fun norm(s: String): String {
+        val b = StringBuilder(s.length)
+        var space = false
+        for (ch in s.trim()) {
+            if (ch.isWhitespace()) { space = true; continue }
+            if (ch == '/') {
+                space = false
+                b.append('/')
+                continue
+            }
+            if (space && b.isNotEmpty() && b[b.length - 1] != '/') b.append(' ')
+            space = false
+            b.append(ch)
+        }
+        return b.toString().lowercase()
+    }
+
+    // A stop named as Rav-Pass names it: the timetable's name (Hebrew or English), with or without ", its town".
+    fun named(net: Net, text: String): List<Int> = names(net)[norm(text)]?.toList().orEmpty()
 
     // The trip that leaves the stop it was boarded at and reaches the stop it goes to, of the ticket's line when it has
     // one: the stops and the route are that trip's. Short of one, a trip of the line from the boarding stop; a stop only
@@ -220,7 +262,18 @@ internal object TicketRides {
 private fun rememberRide(t: Ticket): Pair<Net?, TicketRide?> {
     val net = uk.noammm.kav.Loaded.net
     val ride by produceState(net?.let { TicketRides.cached(it, t) }, net, t) {
-        if (net != null && value == null) value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { TicketRides.find(net, t) }
+        // A ride that can't be found (a name it can't read, the phone short of memory) leaves the ticket's stops as words,
+        // never closes Kav: the ticket may come from an extension, and its row only shows what Kav found.
+        if (net != null && value == null) value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            try {
+                TicketRides.find(net, t)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("KavTickets", "no ride for ticket ${t.key}", e)
+                null
+            }
+        }
     }
     return net to ride
 }
@@ -455,19 +508,55 @@ private fun Code(content: String, format: String, modifier: Modifier = Modifier)
     }
 }
 
-// A ride's ticket on the trip page, as the old one sat in the ride's paying card: its row. True when there is one.
+// A ride's ticket on the trip page, as the old one sat in the ride's paying card: its row. True when there is one. exit:
+// the card the rider rides the train with (navigation's ride card): a train entrance still open shows its exit ticket there
+// instead, since that's what's left to do on it; the entrance itself stays a tap away in the top bar.
 @Composable
-internal fun RideTicketRow(section: RavPass.Section, line: String?, depMs: Long): Boolean {
-    val t = rideTicket(section, line, depMs) ?: return false
+internal fun RideTicketRow(section: RavPass.Section, line: String?, depMs: Long, exit: Boolean = false, plate: String? = null,
+    stop: Int? = null): Boolean {
+    val t = rideTicket(section, line, depMs, plate, stop) ?: return false
+    if (exit && t.kind == TicketScreens.Kind.TRAIN_ENTRANCE) {
+        val ctx = LocalContext.current
+        ExitTicketRow(t, inset = K.gap3) { RavPass.open(ctx, RavPass.Section.TRAIN) }
+        return true
+    }
     TicketRow(t, inset = K.gap3) { openTicket(null, t.key) }
     return true
 }
 
+// A train entrance still open, as a row to make its exit ticket: its badge as the ticket row has it, and what to do.
+@Composable
+private fun ExitTicketRow(t: Ticket, inset: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
+    val (net, ride) = rememberRide(t)
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .padding(horizontal = inset, vertical = K.gap3),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(K.gap3),
+    ) {
+        TicketBadge(t, net, ride)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(T("Make the exit ticket", "יצירת כרטיס יציאה"), style = K.type.body, color = K.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(T("Your train entrance is still open", "הכניסה לרכבת עדיין פתוחה"), style = K.type.subhead, color = K.textSecondary, maxLines = 2,
+                overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+// A ride's own bus as a ticket is matched to it: the number plate of its live vehicle, when Kav has one, and its boarding
+// stop's ministry code. trip: the bus the rider is on (riderTrip), which aboard can be another of the line than the
+// planned one; null, one with no live data.
+internal fun ridePlate(ride: uk.noammm.kav.data.Transit.Leg, r: uk.noammm.kav.data.Transit.Resolved, trip: Long? = ride.tripId): String? =
+    (if (trip == ride.tripId) r.arrival(ride) else trip?.let { busOn(ride, r, it) })?.vehicleId?.let(uk.noammm.kav.data.KavLive::plateOf)
+
+internal fun rideStop(ride: uk.noammm.kav.data.Transit.Leg, r: uk.noammm.kav.data.Transit.Resolved): Int? =
+    r.stop(ride.fromStop)?.ministryCode()
+
 // The ticket Kav has for a ride, the latest read: null where there is none, or none can be read on this phone.
 @Composable
-internal fun rideTicket(section: RavPass.Section, line: String?, depMs: Long): Ticket? =
+internal fun rideTicket(section: RavPass.Section, line: String?, depMs: Long, plate: String? = null, stop: Int? = null): Ticket? =
     if (!TicketView.supported()) null
-    else liveTickets().filter { TicketView.matches(it, section, line, depMs) }.maxByOrNull { it.readAt }
+    else liveTickets().filter { TicketView.matches(it, section, line, depMs, plate, stop) }.maxByOrNull { it.readAt }
 
 // Home's tickets, as the old ones were: rows inside the Pay card, under its own row.
 @Composable

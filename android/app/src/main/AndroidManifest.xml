@@ -37,8 +37,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
 
-    <!-- Fork: puts Kav on Android's "Display over other apps" screen, which lists only apps
-         that declare this. Extensions that draw (and a trip overlay to come) use it once allowed. -->
+    <!-- Display over other apps, for extensions: an extension runs inside Kav, so one that draws over other apps, or
+         opens Kav over them (an alarm as your stop comes, say), can only where Kav declares this. Android lists Kav on
+         its "Display over other apps" screen only once it's declared, and it is turned on there, by hand. Kav itself
+         draws nothing over other apps and never asks for it. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <!-- Line alerts you set wake Kav at their times; a restart drops the phone's alarms,
@@ -304,6 +306,18 @@
         <!-- last-bus warnings: their alarm, and the restart, update or new clock that sets it again -->
         <receiver
             android:name=".LastBusReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- leave-now alerts: their alarm, and the restart, update or new clock that sets it again -->
+        <receiver
+            android:name=".LeaveNowReceiver"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

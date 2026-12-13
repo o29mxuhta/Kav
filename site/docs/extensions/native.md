@@ -344,7 +344,8 @@ val stations = kav.stops("""{"near": [32.08, 34.78], "mode": 2, "limit": 5}""")
 val buses = kav.vehicles("""{"line": "37"}""")            // or {"near": [lat, lon], "km": 1}, or both
 // [{"key", "plate": "12-345-67", "route", "line": "37", "to", "agency", "mode", "lat", "lon", "bearing", "speed", "at"}]
 val board = kav.departures("""{"stop": "il.mot/gtfs/stop/21345", "limit": 10}""")
-// [{"line": "37", "to": "...", "mode": 3, "platform": "", "at": 1795421100, "live": 1795421160, "cancelled": false}]
+// [{"line": "37", "to": "...", "mode": 3, "platform": "", "at": 1795421100, "live": 1795421160, "cancelled": false,
+//   "vehicle": {"key": "...", "lat": 32.07, "lon": 34.78, "bearing": 90, "speed": 23, "at": 1795421040}}]
 
 // Rides already over, into Kav's ride history; the same key again updates one, and "removed" takes one out.
 kav.addRides("""[{"key": "r1", "kind": "BUS", "line": "37", "from": "...", "to": "...", "at": 1795421100000, "riders": 1, "band": 15, "price": 600}]""")
@@ -360,7 +361,9 @@ kav.addRides("""[{"key": "r1", "removed": true}]""")
   when the vehicle last said where it was, `bearing` and `speed` are `-1` when it didn't say.
 - `departures` is the stop's board as Kav shows it now: the timetable's provider where Kav asks one, else the week on
   the phone, each with its live time where there is one. `at` is the timetable's time, `live` the live one or `null`,
-  both in seconds. `null` for a stop Kav doesn't know.
+  both in seconds. `vehicle` is the live vehicle Kav's board shows for that departure, or `null` with none: its `key`,
+  the same `vehicles` gives it, and, when it said where it was, `lat`, `lon`, `bearing`, `speed` and `at`, as
+  `vehicles` has them. `null` for a stop Kav doesn't know.
 - `addRides` takes `kind` `BUS`, `TRAIN` or `LIGHT_RAIL`, `at` in milliseconds, `band` the fare's reach in km and
   `price` in agorot, the same fields its ride history shows; Kav keeps each
   key as `"ext:<your id()>:<key>"`, as with tickets, so you never touch another's rides or the ones Kav read.
@@ -466,11 +469,12 @@ for the screen it was asked from, so `kavAction` on one of those works while tha
 | `live.vehicle.open` | `{"key", "plate", "line", "to", "mode", "lat", "lon", "at"}` | A vehicle opened on Live: tapped on the map, in the list or on a stop's card. `key` is the one `vehicles` gives, `at` when it last said where it was (seconds). Kav's own opens its card, for a vehicle of those around. Needs `"api": 5`. | `ui/LiveScreen.kt:363` |
 | `live.stop.open` | `{"stop", "name"}` | A stop tapped on Live's map. `stop` is `null` for one that isn't the timetable's. Kav's own opens its card, for a stop of those around. Needs `"api": 5`. | `ui/LiveScreen.kt:366` |
 | `stop.alerts.open` | `{"stop", "name"}` | The Alerts button on a stop's board. Kav's own opens its line alerts while that board is open. Needs `"api": 5`. | `ui/Stations.kt:405` |
-| `line.alerts.save` | `{"alerts": [{"id", "stop", "name", "lines", "days", "from", "to", "toward"}]}`, the whole list as it would be kept | A line alert added or deleted. `days` has bit 0 for Sunday, `from` and `to` are minutes of the day, `toward` (a train station's) the places the trains end. Kav's own keeps the list given. Needs `"api": 5`. | `MainActivity.kt:484` |
+| `line.alerts.save` | `{"alerts": [{"id", "stop", "name", "lines", "days", "from", "to", "toward", "kind", "walk", "warnMin", "leave"}]}`, the whole list as it would be kept | A line alert added or deleted. `days` has bit 0 for Sunday, `from` and `to` are minutes of the day, `toward` (a train station's) the places the trains end. `kind` is left out for an alert of the next rides' times, `"leave"` for one of when to leave (`walk`: the minutes of the walk to the stop) and `"last"` for one before the day's last ride (`warnMin`: how many minutes before; `leave`: `true` when it says when to leave for that ride too, by `walk`). Kav's own keeps the list given. Needs `"api": 5`. | `MainActivity.kt:484` |
 | `line.getoff` | `{"number", "operator", "stop", "name", "index"}` | "Get off here" on a line's page: the trip on board to that stop. `index` is the stop's place on the way shown, from zero. Kav's own works while that page is open. Needs `"api": 5`. | `ui/Lines.kt:1638` |
 | `report.send` | `report`'s args, with `"about"`, `"issue"`, `"line"` and `"words"` | "Fill in the ministry's form" at the end of a report. Never told who reports it: the rider's name, phone, ID and photos stay in Kav's form. Kav's own opens the form while that step is open. Needs `"api": 5`. | `ui/Report.kt:939` |
 | `place.pick` | `{"place": {"name", "detail", "lat", "lon", "type", "mode"}, "title"}` | A place chosen in Kav's place search (a result, a saved place, a recent one, a stop), for any end of a trip. `title` is the search's heading. Kav's own uses the place given, so `kavAction` can give another; while the search is open. Needs `"api": 5`. | `ui/Pickers.kt:223` |
 | `link.open` | `{"from", "to", "toName", "at", "shared"}` | A trip link Kav was opened with (`kav://trip`, a shared trip, a `geo:` place). Each place is `{"name", "lat", "lon"}`, or `null` when the link leaves it to the rider; `at` in seconds, 0 for now; `shared` for a whole trip someone shared. Kav's own opens it in the planner. Needs `"api": 5`. | `MainActivity.kt:1065` |
+| `link.shared` | `{"text", "links"}` | Text shared to Kav (Android's Share) with no link Kav opens itself: another app's link, say. `text` is what was shared, at most 8,000 characters; `links` every `http(s)` link in it, in order. Shared as Kav starts, Kav waits for its extensions to start before asking. Kav's own says there's no trip link in it. Needs `"api": 5`. | `MainActivity.kt` |
 
 The sort orders are `recommended`, `fastest`, `earliest_departure`, `earliest_arrival`, `least_transfers`,
 `least_walking`, `cheapest` and `lowest_co2` (when emissions are shown). Call the default `results.*` actions
@@ -716,6 +720,13 @@ updates it. `kind` is `BUS`, `TRAIN` or `LIGHT_RAIL`; a train ticket with `needs
 bus's Pay asks about. Times are in milliseconds; `price` in agorot. Each code is a passenger's QR code, drawn by
 Kav. It ends at `validUntil`, and stays when your extension is switched off or removed. A ticket that isn't right
 (no key, another kind, `validUntil` not after `boughtAt`) throws.
+
+Two fields say which ride the ticket goes with, when you know them: `plate`, the number plate of the bus it was paid on
+(`"12-345-67"`, digits are what count), and `stop`, the stop it was boarded at (`"il.mot/gtfs/stop/21345"`). Riders never
+see them. A ride's card shows a ticket of its kind and line paid within an hour of the ride; with a `plate`, only on the
+ride whose live bus has that plate, where Kav knows it; else with a `stop`, only on rides boarded at that stop. So a
+second bus of the same line soon after, or the same line back from across the street, isn't shown your ticket. A plate
+or stop Kav can't read is left out.
 
 ### Hooks into Kav itself
 

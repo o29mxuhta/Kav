@@ -47,7 +47,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import uk.noammm.kav.data.LeftToday
 import uk.noammm.kav.data.RideAlerts
+import uk.noammm.kav.data.Timetable
 import uk.noammm.kav.data.Transit
 import java.util.Date
 import java.util.Locale
@@ -505,6 +507,35 @@ internal fun PlatformTag(platform: String) {
     }
 }
 
+// A late train beside its platform: its timetable time struck and the time it leaves now ("7:50 7:54 PM"), the day's
+// half said once. Nothing to add up: "4 min late" under a "10 min" was read as 4 more. Laid out left to right in Hebrew
+// too: two times alone (a 24-hour clock) would otherwise swap places with the language.
+@Composable
+internal fun LateTag(late: Int, rtUtc: Long, staticUtc: Long) {
+    val clock = clockFormat()
+    val at = clock.format(Date(rtUtc * 1000))
+    val was = clock.format(Date(staticUtc * 1000))
+    val half = at.substringAfterLast(' ', "").takeIf { it.isNotEmpty() && was.endsWith(" $it") }
+    Row(
+        Modifier.panel(K.rBadge)
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+            .clearAndSetSemantics { contentDescription = lateLabel(late) + ", " + at },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            buildAnnotatedString {
+                withStyle(SpanStyle(color = K.muted, textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough)) {
+                    append(if (half != null) was.removeSuffix(" $half") else was)
+                }
+                append(" ")
+                withStyle(SpanStyle(color = K.critical)) { append(at) }
+            },
+            fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1,
+            style = androidx.compose.material3.LocalTextStyle.current.copy(textDirection = androidx.compose.ui.text.style.TextDirection.Ltr),
+        )
+    }
+}
+
 // One badge per ride: every line that can take it, "90 / 29 / 27".
 @Composable
 private fun RouteChoices(ride: Transit.Leg, r: Transit.Resolved) {
@@ -585,7 +616,7 @@ fun ItineraryCard(it: Transit.Itinerary, r: Transit.Resolved, asked: Long = 0, f
                 LiveText(arr, style = K.type.subhead.tabular, color = K.text)
             }
         }
-        RouteStrip(it, r, leftCounts = true)
+        RouteStrip(it, r)
         DepartureLine(it, r, now, asked)
         val notes = cardNotes(it, r)
         var noted by remember { mutableStateOf(notes) }
@@ -608,8 +639,8 @@ fun ItineraryCard(it: Transit.Itinerary, r: Transit.Resolved, asked: Long = 0, f
                 }
             }
         }
-        // Every ride on a vehicle marked wheelchair accessible (the timetable says nothing of stops and walks): the last tag.
-        RouteTags(it, last = if (Shown.accessibility && it.accessible) T("Wheelchair accessible", "נגיש לכיסא גלגלים") else null)
+        // Every ride on a vehicle marked wheelchair accessible (the timetable says nothing of stops and walks): a tag after the planner's.
+        RouteTags(it, last = if (Shown.accessibility && it.accessible) T("Wheelchair accessible", "נגיש לכיסא גלגלים") else null, few = fewLeftTags(it, r))
         footer?.invoke()
     }
 }
@@ -690,7 +721,7 @@ private fun aloneDistance(shown: List<StripItem>): String? =
 private val PIP_OVERHANG = 5.dp
 
 @Composable
-internal fun RouteStrip(it: Transit.Itinerary, r: Transit.Resolved, leftCounts: Boolean = false) {
+internal fun RouteStrip(it: Transit.Itinerary, r: Transit.Resolved) {
     val shown = stripItems(it)
     val distance = aloneDistance(shown)
     FlowRow(
@@ -723,10 +754,6 @@ internal fun RouteStrip(it: Transit.Itinerary, r: Transit.Resolved, leftCounts: 
                     ) {
                         AlertPip(raised)
                     }
-                    // The count's circle hangs off the badge's other corner, the alert pip keeping the top one.
-                    if (leftCounts) leg.ride?.let { ride ->
-                        LeftTodayPip(ride, r, Modifier.align(Alignment.BottomEnd).offset(x = PIP_OVERHANG, y = PIP_OVERHANG))
-                    }
                 }
                 Transit.LegKind.TAXI -> leg.ride?.let { GettPill(it) }
                 Transit.LegKind.BIKE -> Row(
@@ -753,42 +780,32 @@ internal fun RouteStrip(it: Transit.Itinerary, r: Transit.Resolved, leftCounts: 
     }
 }
 
-// The small circle on a line's number in a plan's results: how many more times the line leaves that stop today,
-// the ride's own departure counted, from the timetable on the phone (data/LeftToday). A tap explains the mark.
+// The rides few of whose departures are left today, each in a tag's words: the lines on its badge and how many more
+// times they leave that stop, the ride's own counted (data/LeftToday). A route tagged the last trip doesn't say so
+// again for a line. No "today" in the words: the ride's day may be tomorrow's, or run past midnight ("Leaves tomorrow
+// 2:05 AM" beside "last today" read as a mistake).
 @Composable
-private fun LeftTodayPip(ride: Transit.Leg, r: Transit.Resolved, modifier: Modifier = Modifier) {
+internal fun fewLeftTags(trip: Transit.Itinerary, r: Transit.Resolved): List<String> {
     val app = androidx.compose.ui.platform.LocalContext.current.applicationContext
-    val left by androidx.compose.runtime.produceState<Int?>(null, ride.lineId, ride.fromStop, ride.dep) {
-        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+    val rides = trip.legs.filter { it.kind == Transit.LegKind.RIDE }
+    // Counts made before show with the card; the rest are read off the main thread. Each answer is kept with the
+    // route it is of, so another route's never shows in its place.
+    val read by androidx.compose.runtime.produceState(trip to rides.map { LeftToday.known(it, r) }, trip, r) {
+        value = trip to kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             val net = uk.noammm.kav.Loaded.net ?: runCatching { uk.noammm.kav.loadNet(app) }.getOrNull()
-            uk.noammm.kav.data.LeftToday.count(net, ride, r)
+            rides.map { ride -> LeftToday.count(net, { day -> net != null && Timetable.covers(app, net, day) }, ride, r) }
         }
     }
-    val n = left ?: return
-    var explain by remember { mutableStateOf(false) }
-    Box(
-        modifier.size(16.dp).clip(CircleShape).background(Ink.surface4)
-            .clickable(role = Role.Button) { explain = true }
-            .clearAndSetSemantics {
-                contentDescription = T("$n departures left today, tap for what this means", "$n נסיעות נשארו להיום, הקשה להסבר")
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Text("$n", fontSize = 9.sp, color = Ink.text, maxLines = 1)
-    }
-    if (explain) StartDialog(onDismissRequest = { explain = false }) {
-        Column(
-            Modifier.fillMaxWidth().panel(K.rCard, solid = true).padding(K.gap5),
-            verticalArrangement = Arrangement.spacedBy(K.gap4),
-        ) {
-            Text(T("Departures left today", "נסיעות שנשארו להיום"), style = K.type.title)
-            Text(
-                T("The circle on a line's number counts that line's departures from the stop still to come today, this one included, by the timetable. When it says 1, this is the last one today.",
-                    "העיגול על מספר הקו סופר כמה פעמים הקו עוד יוצא היום מהתחנה, כולל הנסיעה הזאת, לפי לוח הזמנים. כשכתוב 1, זו היציאה האחרונה להיום."),
-                style = K.type.subhead,
-            )
-            KavButton(T("Got it", "הבנתי"), { explain = false }, Modifier.fillMaxWidth().heightIn(min = 52.dp))
-        }
+    val counts = if (read.first === trip) read.second else rides.map { LeftToday.known(it, r) }
+    val lastTrip = "last_departure" in trip.tags
+    return rides.mapIndexedNotNull { i, ride ->
+        val n = counts.getOrNull(i)?.takeIf { it <= LeftToday.FEW && !(it == 1 && lastTrip) } ?: return@mapIndexedNotNull null
+        val numbers = ride.lineChoices.mapNotNull { id ->
+            ride.options.firstOrNull { it.lineId == id }?.shortName?.ifBlank { null } ?: r.line(id)?.number?.ifBlank { null }
+        }.distinct()
+        val shown = numbers.joinToString(" / ") { T.iso(it) }
+        val lines = if (numbers.size == 1) T("Line $shown", "קו $shown") else T("Lines $shown", "קווים $shown")
+        if (n == 1) T("$lines: last ride", "$lines: נסיעה אחרונה") else T("$lines: $n rides left", "$lines: נשארו $n נסיעות")
     }
 }
 
@@ -865,6 +882,11 @@ internal fun BikeGlyph(tint: Color = K.muted, size: androidx.compose.ui.unit.Dp 
     } }
 }
 
+// The platform a card's train leaves from, for its line of departures. Only when the first time listed there is that
+// train's: after an earlier train's time it would read as that one's platform.
+internal fun cardPlatform(ride: Transit.Leg?, wait: Transit.Leg?, r: Transit.Resolved, labels: List<DepLabel>): String =
+    if (ride != null && r.isTrain(ride) && labels.firstOrNull()?.let { it.dep.tripId == ride.tripId } != false) r.platform(ride, wait) else ""
+
 @Composable
 private fun DepartureLine(it: Transit.Itinerary, r: Transit.Resolved, now: Long, asked: Long) {
     val taxi = it.legs.take(2).firstOrNull { l -> l.kind == Transit.LegKind.TAXI }
@@ -897,11 +919,12 @@ private fun DepartureLine(it: Transit.Itinerary, r: Transit.Resolved, now: Long,
     val amount = Shown.fareProfile.price(it)
     val fare = if (amount >= 0) "%s%.2f".format(Locale.US, it.currency.ifBlank { "" }, amount / 100.0) else null
 
+    val platform = cardPlatform(ride, wait, r, labels)
     val lead = labels.firstOrNull()?.dep
     // The line opens once its departures or stop come in, and a new live time rolls in where the old one was, the rest
     // of the line staying put or sliding over to make room.
     androidx.compose.animation.AnimatedVisibility(
-        labels.isNotEmpty() || stop != null || fare != null,
+        labels.isNotEmpty() || stop != null || fare != null || platform.isNotBlank(),
         enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 500f), expandFrom = androidx.compose.ui.Alignment.Top) +
         androidx.compose.animation.fadeIn(tween(200, delayMillis = 60)),
         exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 500f), shrinkTowards = androidx.compose.ui.Alignment.Top) +
@@ -928,10 +951,14 @@ private fun DepartureLine(it: Transit.Itinerary, r: Transit.Resolved, now: Long,
             }
             if (stop != null) {
                 withStyle(SpanStyle(color = K.dim)) {
-                    append(if (labels.isEmpty()) T("From ", "מ־") else T(" from ", " מ־"))
+                    append(if (labels.isEmpty()) T("From ", "מ" + heMark(stop, "־")) else T(" from ", " מ" + heMark(stop, "־")))
                     // Isolated, so a Hebrew name in an English line doesn't pull the fare's bullet to its other side.
                     append("\u2068$stop\u2069")
                 }
+            }
+            // The platform belongs to the stop, so it follows its name, and never parts from its number at a line's end.
+            if (platform.isNotBlank()) withStyle(SpanStyle(color = K.dim)) {
+                append(if (stop != null) T(", platform\u00A0$platform", ", רציף\u00A0$platform") else T(" • Platform\u00A0$platform", " • רציף\u00A0$platform"))
             }
             if (fare != null) withStyle(SpanStyle(color = K.dim)) { append(" • $fare") }
         },
@@ -948,7 +975,8 @@ private fun DepartureLine(it: Transit.Itinerary, r: Transit.Resolved, now: Long,
         ),
         modifier = labels.firstOrNull { l -> l.own }?.let { o -> Modifier.semantics { stateDescription = ownSaid(o) } } ?: Modifier,
         style = K.type.subhead,
-        maxLines = 2, overflow = TextOverflow.Ellipsis,
+        // A third line only with a platform, so a long station's name never costs the line its fare.
+        maxLines = if (platform.isNotBlank()) 3 else 2, overflow = TextOverflow.Ellipsis,
     )
     }
 }

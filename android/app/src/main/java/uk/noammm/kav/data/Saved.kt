@@ -28,14 +28,22 @@ class LineAlert(
     val id: Long, val stop: String, val name: String, val lines: List<String>, val days: Int, val from: Int, val to: Int,
     // At a train station, which numbers no line, the trains it's for by where they end.
     val toward: List<End> = emptyList(),
-    // True for a warning before the day's last ride of these lines, instead of the hours' rolling times.
-    val lastRide: Boolean = false,
+    val kind: Kind = Kind.TIMES,
     // How many minutes before the last ride the warning goes up; the rider's choice, 20 until they change it.
     val warnMin: Int = 20,
     // The stations the rider picked, which may be between here and where the trains end: toward holds where those trains
     // end, which is what a live time is told by. Empty for alerts made without the choice.
     val picked: List<End> = emptyList(),
+    // How many minutes the walk to the stop takes, which is how long before each ride a LEAVE alert goes up: measured
+    // once from where the rider was when they set it, or their own choice.
+    val walkMin: Int = 10,
+    // A LAST alert that says when to leave for the last ride too, the walk before it.
+    val leaveNow: Boolean = false,
 ) {
+    // What an alert does on its days: keeps the next rides' times in the notifications through its hours, says when to
+    // leave for each ride in its hours, or warns before the day's last ride and, asked to, says when to leave for it.
+    enum class Kind(val key: String) { TIMES(""), LEAVE("leave"), LAST("last") }
+
     // Where trains end: the timetable's name, with the stop code and place that tell it from a station of a like name.
     class End(val name: String, val code: Int, val lat: Double, val lon: Double) {
         fun json(): JSONObject = JSONObject().put("name", name).put("code", code).put("lat", lat).put("lon", lon)
@@ -49,9 +57,13 @@ class LineAlert(
     fun json(): JSONObject = JSONObject().put("id", id).put("stop", stop).put("name", name)
         .put("lines", JSONArray(lines)).put("days", days).put("from", from).put("to", to)
         .apply { if (toward.isNotEmpty()) put("toward", JSONArray(toward.map { it.json() })) }
-        .apply { if (lastRide) put("last", true) }
-        .apply { if (lastRide && warnMin != 20) put("warnMin", warnMin) }
+        .apply { if (kind != Kind.TIMES) put("kind", kind.key) }
+        // A Kav from before alerts had a kind knows the last ride's by this.
+        .apply { if (kind == Kind.LAST) put("last", true) }
+        .apply { if (kind == Kind.LAST && warnMin != 20) put("warnMin", warnMin) }
         .apply { if (picked.isNotEmpty()) put("picked", JSONArray(picked.map { it.json() })) }
+        .apply { if (leaveNow) put("leave", true) }
+        .apply { if (kind == Kind.LEAVE || leaveNow) put("walk", walkMin) }
 
     // The days' windows around now, as epoch seconds, from the day before (one running past midnight) to a week on.
     private fun windows(now: Long): List<LongRange> {
@@ -88,11 +100,15 @@ class LineAlert(
                 .map { End(it.optString("name"), it.optInt("code"), it.optDouble("lat"), it.optDouble("lon")) }
             val toward = ends("toward")
             if ((lines.isEmpty() && toward.isEmpty()) || o.optString("stop").isBlank()) return null
+            val kind = Kind.entries.firstOrNull { it != Kind.TIMES && it.key == o.optString("kind") }
+                ?: if (o.optBoolean("last")) Kind.LAST else Kind.TIMES
             return LineAlert(
                 o.optLong("id"), o.optString("stop"), o.optString("name"), lines, o.optInt("days", WEEKDAYS) and 0x7F,
                 o.optInt("from").coerceIn(0, 1439), o.optInt("to").coerceIn(0, 1439), toward = toward,
-                lastRide = o.optBoolean("last"),
+                kind = kind,
                 warnMin = o.optInt("warnMin", 20).coerceIn(5, 120), picked = ends("picked"),
+                walkMin = o.optInt("walk", 10).coerceIn(1, 60),
+                leaveNow = kind == Kind.LAST && o.optBoolean("leave"),
             )
         }
 

@@ -399,8 +399,8 @@ private fun Foreign(onClose: () -> Unit, onOpen: () -> Unit) {
     Header(T("Another Kav payments is installed", "יש בטלפון תשלומי Kav אחרת"), 1, onClose)
     Says(T("It isn't signed like this Kav, so Kav can't use it, and Android won't install Kav's own over it. Remove it in its App info, then come back.",
             "היא לא חתומה כמו Kav הזו, אז Kav לא יכולה להשתמש בה, וAndroid לא תתקין עליה את של Kav. הסירו אותה בפרטי האפליקציה וחזרו לכאן."),
-        more = T("This happens when it came from another build of Kav (F-Droid's or GitHub's) or from someone else.",
-            "זה קורה כשהיא הגיעה מגרסה אחרת של Kav (של F-Droid או של GitHub) או ממישהו אחר."))
+        more = T("This happens when it came from another build of Kav or from someone else.",
+            "זה קורה כשהיא הגיעה מגרסה אחרת של Kav או ממישהו אחר."))
     Action(Slot.BUTTON, T("Open App info", "פתיחת פרטי האפליקציה"), onOpen)
 }
 
@@ -480,7 +480,6 @@ private fun Install(installedNow: Boolean, scanOff: Boolean, onClose: () -> Unit
         else -> Slot.BUTTON
     }
     val (label, act) = when {
-        !KavPay.installs -> T("Get Kav payments", "הורדת תשלומי Kav") to { KavPay.openStore(ctx); Unit }
         step == KavPay.Step.Refused -> T("Open settings", "פתיחת ההגדרות") to { KavPay.openAllow(ctx); Unit }
         step == KavPay.Step.Idle || step == KavPay.Step.Canceled ->
             (if (update) T("Update", "עדכון") else T("Install", "התקנה")) to { KavPay.install(ctx) }

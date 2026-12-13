@@ -24,30 +24,30 @@ fun main() {
     val mon = 1
     val tue = 2
 
-    // lastDeparture: picks the latest of the chosen lines, that day only.
+    // lastRow: picks the latest of the chosen lines, that day only.
     val rows = listOf(
         Row("10", "צפון", mask(mon, tue), 22 * 3600L),
         Row("20", "דרום", mask(mon, tue), 23 * 3600L + 1800),
         Row("30", "מזרח", mask(tue), 21 * 3600L),
     )
-    check("latest of chosen lines", LastRide.lastDeparture(rows, setOf("10", "20"), emptySet(), mon, base) == base + 23 * 3600L + 1800)
-    check("single line", LastRide.lastDeparture(rows, setOf("10"), emptySet(), mon, base) == base + 22 * 3600L)
-    check("line not running that day", LastRide.lastDeparture(rows, setOf("30"), emptySet(), mon, base) == null)
-    check("line running that day", LastRide.lastDeparture(rows, setOf("30"), emptySet(), tue, base) == base + 21 * 3600L)
-    check("no chosen lines", LastRide.lastDeparture(rows, setOf("99"), emptySet(), mon, base) == null)
+    check("latest of chosen lines", LastRide.lastRow(rows, setOf("10", "20"), emptySet(), mon)?.depSecs == 23 * 3600L + 1800)
+    check("single line", LastRide.lastRow(rows, setOf("10"), emptySet(), mon)?.depSecs == 22 * 3600L)
+    check("line not running that day", LastRide.lastRow(rows, setOf("30"), emptySet(), mon) == null)
+    check("line running that day", LastRide.lastRow(rows, setOf("30"), emptySet(), tue)?.depSecs == 21 * 3600L)
+    check("no chosen lines", LastRide.lastRow(rows, setOf("99"), emptySet(), mon) == null)
 
     // Trains: the choice is where the trip ends, and line numbers are ignored.
     val trains = listOf(
         Row("", "נהריה", mask(mon), 22 * 3600L),
         Row("", "באר שבע", mask(mon), 23 * 3600L),
     )
-    check("toward picks by end", LastRide.lastDeparture(trains, setOf("10"), setOf("באר שבע"), mon, base) == base + 23 * 3600L)
-    check("toward empty end", LastRide.lastDeparture(trains, emptySet(), setOf("חיפה"), mon, base) == null)
+    check("toward picks by end", LastRide.lastRow(trains, setOf("10"), setOf("באר שבע"), mon)?.depSecs == 23 * 3600L)
+    check("toward empty end", LastRide.lastRow(trains, emptySet(), setOf("חיפה"), mon) == null)
 
     // After midnight: a 1:20am trip belongs to the day it started on, never to the next calendar day.
     val late = listOf(Row("10", "צפון", mask(mon), 25 * 3600L + 1200))
-    check("after midnight on its service day", LastRide.lastDeparture(late, setOf("10"), emptySet(), mon, base) == base + 25 * 3600L + 1200)
-    check("after midnight not on the next day", LastRide.lastDeparture(late, setOf("10"), emptySet(), tue, base) == null)
+    check("after midnight on its service day", LastRide.lastRow(late, setOf("10"), emptySet(), mon)?.depSecs == 25 * 3600L + 1200)
+    check("after midnight not on the next day", LastRide.lastRow(late, setOf("10"), emptySet(), tue) == null)
 
     // plan: fires at the warning time, through the grace window, not before and not after.
     val lastAt = base + 23 * 3600L + 1800
@@ -93,6 +93,14 @@ fun main() {
     val two = listOf(Live("20", "דרום", lastAt + 25 * 60), Live("20", "דרום", lastAt + 2 * 60))
     check("closest live time wins", LastRide.liveLast(two, setOf("20"), emptySet(), lastAt, 30 * 60) == lastAt + 2 * 60)
 
+    // ahead: after the ride's timetable time a warning is said only while its live time is still to come.
+    check("before its time, with no live time", LastRide.ahead(lastAt, null, lastAt - 60))
+    check("at its time", LastRide.ahead(lastAt, null, lastAt))
+    check("an alert made nine minutes after it: nothing to say", !LastRide.ahead(lastAt, null, lastAt + 9 * 60))
+    check("running late and still to come", LastRide.ahead(lastAt, lastAt + 12 * 60, lastAt + 9 * 60))
+    check("its live time gone by too", !LastRide.ahead(lastAt, lastAt + 5 * 60, lastAt + 9 * 60))
+    check("before its time it is said as before, whatever the live time", LastRide.ahead(lastAt, lastAt - 4 * 60, lastAt - 2 * 60))
+
     // approach: a wake far off is aimed at in steps (4/7 of the way), a near one exactly.
     check("near wake is exact", LastRide.approach(base + 100, base) == base + 100)
     check("far wake is a step", LastRide.approach(base + 7000, base) == base + 4000)
@@ -104,6 +112,38 @@ fun main() {
     check("yesterday's past grace gives way to today's", LastRide.pick(listOf(yest, tod), 20, 0, base, grace) == tod)
     check("yesterday's quieted gives way to today's", LastRide.pick(listOf(yest + 600, tod), 20, yest + 600, base, grace) == tod)
     check("nothing left", LastRide.pick(listOf(yest), 20, 0, base, grace) == null)
+
+    // warnsFirst: an alert that also says when to leave warns first only when the warning comes well before that.
+    check("no time to leave asked: it warns", LastRide.warnsFirst(false, 45, 10))
+    check("the warning five minutes before the time to leave, or more: both", LastRide.warnsFirst(true, 7, 20) && LastRide.warnsFirst(true, 14, 20))
+    check("the warning under five minutes before the time to leave: the time to leave alone", !LastRide.warnsFirst(true, 15, 20) && !LastRide.warnsFirst(true, 8, 10))
+    check("a walk as long as the lead: the time to leave alone", !LastRide.warnsFirst(true, 20, 20))
+    check("a walk longer than the lead: the time to leave alone", !LastRide.warnsFirst(true, 30, 20))
+
+    // Once the time to leave for a last ride has come, its warning is quieted as after it fired: the next day's is
+    // picked and waked for, and this one is not said late.
+    val gone = base + 600L
+    val next = gone + 86400L
+    check("the ride whose time to leave came is passed over", LastRide.pick(listOf(gone, next), 20, gone + grace, base, grace) == next)
+    check("and the wake is the next day's warning", LastRide.plan(listOf(LastRide.State(1, next, 20, gone + grace)), base, grace).let { it.fire.isEmpty() && it.wakeAt == next - 1200 })
+
+    // watched, nextWatch: a last ride is watched from half an hour before the walk's length before it to half an hour
+    // after its timetable time, and between two the next watch is waited for.
+    val rides = listOf(base + 10 * 3600L, base + 34 * 3600L)
+    val walk = 10
+    val from = rides[0] - walk * 60L - LastRide.WATCH_AHEAD
+    check("not watched before its time", LastRide.watched(rides, walk, from - 1) == null)
+    check("watched from half an hour before the leave moment", LastRide.watched(rides, walk, from) == rides[0])
+    check("watched while it runs late", LastRide.watched(rides, walk, rides[0] + LastRide.WATCH_LATE) == rides[0])
+    check("not watched once it is long gone", LastRide.watched(rides, walk, rides[0] + LastRide.WATCH_LATE + 1) == null)
+    check("the next day's is watched in its turn", LastRide.watched(rides, walk, rides[1] - 60) == rides[1])
+    check("the next watch is the first still ahead", LastRide.nextWatch(rides, walk, base) == from)
+    check("during one, the next is the next day's", LastRide.nextWatch(rides, walk, rides[0]) == rides[1] - walk * 60L - LastRide.WATCH_AHEAD)
+    check("none left to watch", LastRide.nextWatch(rides, walk, rides[1]) == null)
+    check("no rides, nothing to watch", LastRide.watched(emptyList(), walk, base) == null && LastRide.nextWatch(emptyList(), walk, base) == null)
+    // A last ride after midnight (00:40, kept on the day it started) is watched on from before midnight.
+    val late0040 = listOf(base + 24 * 3600L + 40 * 60L)
+    check("a ride after midnight is watched before it", LastRide.watched(late0040, 15, base + 24 * 3600L + 5 * 60L) == late0040[0])
 
     println("PASS: $checks checks")
 }

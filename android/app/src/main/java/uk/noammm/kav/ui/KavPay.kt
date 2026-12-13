@@ -25,7 +25,7 @@ import java.security.MessageDigest
 // Kav payments, the second app paying needs: Kav's ticket reader and the button back to Kav, kept out of Kav itself so
 // that Kav declares nothing Google Play Protect blocks a sideloaded app for. Kav carries the exact build it was made with
 // (assets/kavpay/kavpay.apk, its version and SHA-256 in kavpay.json beside it): checked and handed to Android's installer
-// the way Kav updates itself. F-Droid's build carries only the version and sends the rider to the store (openStore).
+// the way Kav updates itself.
 internal object KavPay {
     // Where the install is, as the setup popup shows it.
     sealed class Step {
@@ -92,9 +92,6 @@ internal object KavPay {
     // and Android won't install Kav's own over it until it's removed.
     fun foreign(ctx: Context) = installed(ctx) && !sameSigner(ctx)
 
-    // Kav's own updater is left out of the F-Droid build: there Kav payments comes from F-Droid too.
-    val installs get() = BuildConfig.UPDATER
-
     fun mayInstall(ctx: Context) = ctx.packageManager.canRequestPackageInstalls()
 
     // Android's "Install unknown apps" switch for Kav. Setup's page stays as it was until the rider is back (resumed).
@@ -148,11 +145,6 @@ internal object KavPay {
 
     // The rider says Play Protect's refusal was their own Don't install: not installed, Install again.
     fun chose() { if (step == Step.Blocked) step = Step.Canceled }
-
-    // The F-Droid build: Kav payments' page in the store the phone has.
-    fun openStore(ctx: Context) = runCatching {
-        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + BuildConfig.PAY_PACKAGE)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }.isSuccess
 
     fun install(ctx: Context) {
         // One at a time: a second tap (the button fading out still takes one) doesn't start another.
