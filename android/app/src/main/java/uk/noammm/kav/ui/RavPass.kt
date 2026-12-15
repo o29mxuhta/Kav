@@ -720,7 +720,7 @@ private fun PayAppRow() {
                     close { open = false }
                 }, chevron = false)
         }
-        ListRow(ZuzuPay.label(), subtitle = T("Opens the app only", "פתיחת האפליקציה בלבד"),
+        ListRow(ZuzuPay.label(), subtitle = T("Opens the Zuzu link", "פתיחת הקישור לזוזו"),
             trailing = { androidx.compose.material3.RadioButton(ZuzuPay.selected, onClick = null) }, chevron = false,
             onClick = {
                 close {
