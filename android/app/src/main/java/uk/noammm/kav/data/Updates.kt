@@ -110,13 +110,24 @@ object Updates {
     )
 
     fun isNewer(remote: String, installed: String): Boolean {
-        val a = segments(remote); val b = segments(installed)
+        val remoteFork = forkSegments(remote)
+        val installedFork = forkSegments(installed)
+        val bothForks = remoteFork != null && installedFork != null
+        val a = if (bothForks) requireNotNull(remoteFork) else segments(remote)
+        val b = if (bothForks) requireNotNull(installedFork) else segments(installed)
         for (i in 0 until maxOf(a.size, b.size)) {
             val x = a.getOrElse(i) { 0 }; val y = b.getOrElse(i) { 0 }
             if (x != y) return x > y
         }
         return false
     }
+
+    // Keep the fork counter in the fourth slot even for older tags without a patch number.
+    // Otherwise 5.4-fork.9 looks like upstream 5.4.9 and sorts ahead of 5.4.1-fork.10.
+    private val forkVersion = Regex("""^(\d+)\.(\d+)(?:\.(\d+))?-fork\.(\d+)(?:-[a-z][a-z0-9-]*)?$""")
+
+    private fun forkSegments(v: String): List<Int>? = forkVersion.matchEntire(v)?.groupValues
+        ?.drop(1)?.map { it.toIntOrNull() ?: 0 }
 
     private fun segments(v: String): List<Int> =
         Regex("\\d+").findAll(v).map { it.value.toIntOrNull() ?: 0 }.toList()
