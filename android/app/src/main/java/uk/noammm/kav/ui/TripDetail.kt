@@ -454,7 +454,7 @@ private fun Timeline(
     ) {
         val start = rememberTripEnd(fromLabel, trip.legs.firstOrNull()?.shape?.firstOrNull())
         Rail(Mark.START, null, walk, node = endNode(start)) {
-            val (time, label) = leaveEndpoint(trip, System.currentTimeMillis() / 1000, r)
+            val (time, label) = leaveEndpoint(trip, System.currentTimeMillis() / 1000, r, asked)
             Endpoint(placeLabel(fromLabel), time, label, start)
         }
         var boarded = -1
@@ -602,11 +602,12 @@ private fun walkLabel(metres: Int, mins: Int): String {
 
 // The ride's step opens to every stop it passes on the way.
 @Composable
-private fun RideStops(l: Transit.Leg, r: Transit.Resolved, label: @Composable () -> Unit) {
+private fun RideStops(l: Transit.Leg, r: Transit.Resolved, opens: Boolean = true, label: @Composable () -> Unit) {
     var open by remember(l) { mutableStateOf(false) }
+    LaunchedEffect(opens) { if (!opens) open = false }
     val between = l.stops.drop(1).dropLast(1)
     Column(Modifier.fillMaxWidth()
-        .then(if (between.isEmpty()) Modifier else Modifier.clickable(role = Role.Button) { open = !open })) {
+        .then(if (between.isEmpty() || !opens) Modifier else Modifier.clickable(role = Role.Button) { open = !open })) {
         label()
         // The stops on the way unfold downwards under the ride and fold back into it.
         androidx.compose.animation.AnimatedVisibility(
@@ -626,9 +627,11 @@ private fun RideStops(l: Transit.Leg, r: Transit.Resolved, label: @Composable ()
 }
 
 @Composable
-internal fun RideDetails(ride: Transit.Leg, r: Transit.Resolved, lead: (@Composable () -> Unit)? = null) {
+// opens: whether a tap on it opens its stops. Where it doesn't, the tap is the card's around it, and stops it showed fold
+// away: navigation's Select a line picks a line by it, and only the line picked opens (Noam, 14 Dec 2026).
+internal fun RideDetails(ride: Transit.Leg, r: Transit.Resolved, opens: Boolean = true, lead: (@Composable () -> Unit)? = null) {
     val own = remember(ride) { ride.copy(alternatives = emptyList()) }
-    RideStops(own, r) { Step(rideLabel(own), null, lead) }
+    RideStops(own, r, opens) { Step(rideLabel(own), null, lead) }
 }
 
 // The ride's stops and time; for a ride several lines can take, from the least to the most of them when they differ.
@@ -722,9 +725,9 @@ internal fun summaryTimes(trip: Transit.Itinerary, r: Transit.Resolved): Pair<St
 // you are or a pinned spot.
 // The trip's leave time and what it is, as its card says it: "Now" while leaving now still makes the first ride
 // (leavesNow()), else the time to leave at.
-internal fun leaveEndpoint(trip: Transit.Itinerary, now: Long, r: Transit.Resolved? = null): Pair<String, String> {
+internal fun leaveEndpoint(trip: Transit.Itinerary, now: Long, r: Transit.Resolved? = null, asked: Long = 0): Pair<String, String> {
     // A route that begins with a walk goes by the bus's live time less the walk and a margin.
-    val leave = if (r != null) leaveTime(trip, r, emptyMap(), now) else null
+    val leave = if (r != null) leaveTime(trip, r, emptyMap(), now, asked) else null
     if (leave != null) {
         return if (leave.now) T("Now", "עכשיו") to T("Leave", "יציאה")
         else hm.format(Date(leave.at * 1000)) to T("Leave at", "יציאה בשעה")
@@ -831,7 +834,7 @@ private fun BoardCard(
     val depsOf = all.map { (option, boarding) ->
         androidx.compose.runtime.key(option.lineId) { boardingShown(rememberLineDepartures(option, boarding, r, now), ride, now, asked) }
     }
-    val options = boardingOrder(depsOf, null, ARRIVALS_SHOWN).map { all[it] to depsOf[it] }
+    val options = boardingOrder(depsOf).map { all[it] to depsOf[it] }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(K.rTile)).background(K.fill).padding(horizontal = K.gap3, vertical = K.gap1)) {
         if (options.size > 1) Text(T("Take one of these lines", "בחרו אחד מהקווים האלה"), fontSize = 14.sp, color = K.dim)
         options.forEachIndexed { index, (pair, deps) ->
@@ -848,17 +851,11 @@ private fun BoardCard(
 internal fun boardingShown(deps: List<Transit.Departure>, ride: Transit.Leg, now: Long, asked: Long): List<Transit.Departure> =
     deps.filter { it.timeUtc >= now - 60 && (it.tripId == ride.tripId || it.timeUtc >= asked - 60) }
 
-// A leg's lines in the order they're shown: each by its next departure, live where known, again as the times come, the
-// soonest first and one with none left last. most: how many a display shows; the picked one always shows. The line
-// taken isn't changed by the order: the plan's, or the rider's pick.
-internal fun boardingOrder(depsOf: List<List<Transit.Departure>>, picked: Int?, most: Int = Int.MAX_VALUE): List<Int> {
-    val sorted = depsOf.indices.sortedWith(compareBy({ depsOf[it].firstOrNull()?.timeUtc ?: Long.MAX_VALUE }, { it }))
-    val shown = sorted.take(most)
-    return if (picked == null || picked !in depsOf.indices || picked in shown) shown else shown + picked
-}
-
-// The lines a route's card lists with their next arrivals.
-internal const val ARRIVALS_SHOWN = 2
+// A leg's lines in the order they're shown, all of them, as the route's card names them all: each by its next
+// departure, live where known, again as the times come, the soonest first and one with none left last. The line taken
+// isn't changed by the order: the plan's, or the rider's pick.
+internal fun boardingOrder(depsOf: List<List<Transit.Departure>>): List<Int> =
+    depsOf.indices.sortedWith(compareBy({ depsOf[it].firstOrNull()?.timeUtc ?: Long.MAX_VALUE }, { it }))
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

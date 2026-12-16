@@ -972,7 +972,11 @@ private fun LiveMap(
     val pinned = remember { arrayOf(spot) }
     if (following) pinned[0] = spot
     val where = pinned[0]
-    val points = remember(focus, route.isNotEmpty(), lineStops.isNotEmpty(), stops.isEmpty(), following, where, show, offRoute) {
+    // Going with the rider, only the stops around where they are now (as far as the stops around them are looked up):
+    // back in Kav far from where it was left, the old place's stops were framed with the rider until looked up again,
+    // which left the rider at the map's edge, zoomed out, and the map stayed so (Noam, 15 Dec 2026).
+    val stopsHere = if (!following) stops else stops.filter { metres(it.lat, it.lon, center.first, center.second) <= 1_500.0 }
+    val points = remember(focus, route.isNotEmpty(), lineStops.isNotEmpty(), stopsHere.isEmpty(), following, where, show, offRoute) {
         when {
             focusVehicle != null -> listOfNotNull(focusVehicle.arrival.takeIf { it.hasLocation && !offRoute }?.let { it.lat to it.lon }) +
                 listOfNotNull(from?.let { it.lat to it.lon }) + route.ifEmpty { lineStops.map { it.lat to it.lon } }
@@ -980,7 +984,8 @@ private fun LiveMap(
             focusStop != null -> listOf(focusStop.lat to focusStop.lon) + vehicles
                 .filter { it.arrival.stopId == focusStop.id && it.arrival.hasLocation }
                 .map { it.arrival.lat to it.arrival.lon }
-            following -> stops.map { it.lat to it.lon } + center
+            // Each stop and its mirror across the rider: whichever stops are listed, the rider is in the middle.
+            following -> stopsHere.flatMap { listOf(it.lat to it.lon, 2 * center.first - it.lat to 2 * center.second - it.lon) } + center
             else -> stops.map { it.lat to it.lon }
         }
     }
@@ -1089,7 +1094,9 @@ private fun LiveMap(
         val ordered = drawnVehicles.sortedWith(compareByDescending<Tracked> { v ->
             distances.getOrPut(v.tripId) { metres(center.first, center.second, v.arrival.lat, v.arrival.lon) }
         }.thenBy { it.tripId })
+        val names = ordered.associate { it.tripId to it.kav?.name.orEmpty() }
         val g = vehicleGeometry(ordered.map { it.arrival to modeOf(it.routeType) }, density,
+            routeName = { names[it.tripId].orEmpty() },
             alpha = { a -> if (a.tripId == leaving) LEAVE_ALPHA else 1f }, fade = { a -> if (a.tripId == kept) 0 else FOCUS_OUT })
         val images = HashMap<String, androidx.compose.ui.graphics.ImageBitmap>()
         // Placement matches by image key and position. Neighbouring buses must not borrow each other's identity. The look

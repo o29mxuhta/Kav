@@ -422,6 +422,10 @@ object KavLive {
 
     fun shapeNow(route: Int): List<Pair<Double, Double>> = source.liveProvider.shapeNow(route)
 
+    fun profileNow(route: Int): Triple<Double, ByteArray, ByteArray?>? = source.liveProvider.profileNow(route)
+
+    private val profiles = HashMap<Pair<String, Int>, Triple<Double, ByteArray, ByteArray?>>()
+
     // Kav's server, or the rider's own copy of it: the one at `server`.
     object Server : LiveProvider {
         override val nearbyOnly get() = false
@@ -434,12 +438,30 @@ object KavLive {
         override fun shape(route: Int): List<Pair<Double, Double>> {
             val cacheKey = server to route
             synchronized(shapes) { shapes[cacheKey] }?.let { return it }
-            val path = decodePolyline(JSONObject(get("shape/$route")).optString("shape"))
-            if (path.size >= 2) synchronized(shapes) { shapes[cacheKey] = path }
+            val answer = JSONObject(get("shape/$route"))
+            val path = decodePolyline(answer.optString("shape"))
+            val profile = shapeProfile(answer)
+            if (path.size >= 2) synchronized(shapes) {
+                shapes[cacheKey] = path
+                if (profile != null) profiles[cacheKey] = profile else profiles.remove(cacheKey)
+                profiles.keys.retainAll(shapes.keys)
+            }
             return path
         }
 
         override fun shapeNow(route: Int) = synchronized(shapes) { shapes[server to route] }.orEmpty()
+
+        override fun profileNow(route: Int) = synchronized(shapes) { profiles[server to route] }
+    }
+
+    // The ghost's pace in a shape answer, where the server has learned one for the route: {"cell": metres, "steps": base64},
+    // with "share": base64 once it has also learned how far buses go from each place (BusProfile.share).
+    internal fun shapeProfile(answer: JSONObject): Triple<Double, ByteArray, ByteArray?>? = answer.optJSONObject("profile")?.let { p ->
+        val decoder = java.util.Base64.getDecoder()
+        runCatching {
+            Triple(p.getDouble("cell"), decoder.decode(p.getString("steps")),
+                p.optString("share").takeIf { it.isNotEmpty() }?.let { runCatching { decoder.decode(it) }.getOrNull() })
+        }.getOrNull()
     }
 
     // Google's encoded polyline: Kav uses five decimal places.

@@ -398,6 +398,7 @@ class MainActivity : ComponentActivity() {
         MapFile.type = Prefs.mapType(this)
         MapFile.labels = Prefs.mapLabels(this)
         MapFile.buildings3d = Prefs.buildings3d(this)
+        MapFile.ghostBuses = Prefs.ghostBuses(this)
         MapFile.keep = Prefs.keepMap(this)
         MapFile.init(this)
         uk.noammm.kav.data.Timetable.init(this)
@@ -854,6 +855,7 @@ class KavModel(net: Net? = null, ctx: Context? = null) : ViewModel() {
         MapFile.type = Prefs.mapType(ctx)
         MapFile.labels = Prefs.mapLabels(ctx)
         MapFile.buildings3d = Prefs.buildings3d(ctx)
+        MapFile.ghostBuses = Prefs.ghostBuses(ctx)
         seen = Prefs.seen(ctx)
         seenPlace = Prefs.seenPlace(ctx)
         T.switchTo(Prefs.lang(ctx))
@@ -1116,8 +1118,7 @@ private fun Root() {
     Box(Modifier.fillMaxSize()) {
         Shell(model)
         // Popups as Kav opens go through StartPopups only, one at a time: none of their own here.
-        if (Pip.active) PipOverlay(model)
-        else StartPopups(model)
+        if (!Pip.active) StartPopups(model)
         uk.noammm.kav.ui.PaySetupHost()
         uk.noammm.kav.ui.PayOffAskHost()
         uk.noammm.kav.ui.EntranceAskHost()
@@ -1130,6 +1131,9 @@ private fun Root() {
         uk.noammm.kav.ui.ScreenOverlay.Host(model.tab)
         // Setup's logo taking off as Home comes, over everything, right after setup.
         uk.noammm.kav.ui.SetupLeavingLayer()
+        // The small window shows the trip, over whatever was open (a ticket showed instead of it on 15 Dec 2026), which
+        // stays as it was for when Kav is opened again.
+        if (Pip.active) PipOverlay(model)
     }
 }
 
@@ -1478,7 +1482,7 @@ private fun Shell(model: KavModel) {
         // last way, instead of the dot until the compass's first reading.
         if (!headingKept) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            val stop = trackHeading(ctx) { model.heading = it }
+            val stop = trackHeading(ctx, { model.here }) { model.heading = it }
             try { awaitCancellation() } finally { stop() }
         }
     }
@@ -2090,30 +2094,69 @@ fun trackLocation(
     return { active = false; try { LocationManagerCompat.removeUpdates(lm, listener) } catch (_: SecurityException) {} }
 }
 
-fun trackHeading(ctx: Context, onHeading: (Float) -> Unit): () -> Unit {
+// place: where the rider is, for true north (the sensors give magnetic north, about 5 degrees east of it in Israel).
+private const val NORTH_WAIT_MS = 400L
+
+fun trackHeading(ctx: Context, place: () -> Pair<Double, Double>? = { null }, onHeading: (Float) -> Unit): () -> Unit {
     val sm = ctx.getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return {}
     val sensor = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) ?: return {}
-    val rotation = FloatArray(9); val remapped = FloatArray(9)
+    // North checked against the accelerometer and magnetometer (HeadingNorth).
+    val accelerometer = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+    val magnetometer = sm.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
+    val startMs = android.os.SystemClock.elapsedRealtime()
+    val north = HeadingNorth(startMs)
+    val gravity = FloatArray(3); var hasGravity = false
+    var magnetOk = true
+    var declination: Float? = null
+    val rotation = FloatArray(9); val magnetic = FloatArray(9); val remapped = FloatArray(9)
     var smoothed: Float? = null
     var published: Float? = null
+    // The way the screen's top and the phone's back point, flat on the ground, together: lying flat it's the top, held
+    // upright the back. The top alone (getOrientation) turned half round as the phone stood past upright, and swung
+    // about near it.
+    fun facing(m: FloatArray): Float {
+        val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ctx.display?.rotation
+            else @Suppress("DEPRECATION") (ctx.getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager)?.defaultDisplay?.rotation
+        val (ax, ay) = when (display) {
+            Surface.ROTATION_90 -> SensorManager.AXIS_Y to SensorManager.AXIS_MINUS_X
+            Surface.ROTATION_180 -> SensorManager.AXIS_MINUS_X to SensorManager.AXIS_MINUS_Y
+            Surface.ROTATION_270 -> SensorManager.AXIS_MINUS_Y to SensorManager.AXIS_X
+            else -> SensorManager.AXIS_X to SensorManager.AXIS_Y
+        }
+        SensorManager.remapCoordinateSystem(m, ax, ay, remapped)
+        val east = remapped[1] - remapped[2]
+        val northward = remapped[4] - remapped[5]
+        return ((Math.toDegrees(kotlin.math.atan2(east, northward).toDouble()) + 360.0) % 360.0).toFloat()
+    }
     val listener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
-            SensorManager.getRotationMatrixFromVector(rotation, event.values)
-            val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ctx.display?.rotation
-                else @Suppress("DEPRECATION") (ctx.getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager)?.defaultDisplay?.rotation
-            val (ax, ay) = when (display) {
-                Surface.ROTATION_90 -> SensorManager.AXIS_Y to SensorManager.AXIS_MINUS_X
-                Surface.ROTATION_180 -> SensorManager.AXIS_MINUS_X to SensorManager.AXIS_MINUS_Y
-                Surface.ROTATION_270 -> SensorManager.AXIS_MINUS_Y to SensorManager.AXIS_X
-                else -> SensorManager.AXIS_X to SensorManager.AXIS_Y
+            val v = event.values
+            when (event.sensor.type) {
+                Sensor.TYPE_ACCELEROMETER -> {
+                    for (i in 0..2) gravity[i] = if (hasGravity) gravity[i] * 0.8f + v[i] * 0.2f else v[i]
+                    hasGravity = true
+                    return
+                }
+                Sensor.TYPE_MAGNETIC_FIELD -> {
+                    if (!hasGravity || !magnetOk) return
+                    val field = kotlin.math.sqrt((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).toDouble())
+                    val g = kotlin.math.sqrt((gravity[0] * gravity[0] + gravity[1] * gravity[1] + gravity[2] * gravity[2]).toDouble())
+                    if (HeadingNorth.steadyField(field, g) && SensorManager.getRotationMatrix(magnetic, null, gravity, v))
+                        north.magnetic(facing(magnetic), android.os.SystemClock.elapsedRealtime())
+                    return
+                }
             }
-            SensorManager.remapCoordinateSystem(rotation, ax, ay, remapped)
-            // The way the screen's top and the phone's back point, flat on the ground, together: lying flat it's the
-            // top, held upright the back. The top alone (getOrientation) turned half round as the phone stood past
-            // upright, and swung about near it.
-            val east = remapped[1] - remapped[2]
-            val north = remapped[4] - remapped[5]
-            val raw = ((Math.toDegrees(kotlin.math.atan2(east, north).toDouble()) + 360.0) % 360.0).toFloat()
+            SensorManager.getRotationMatrixFromVector(rotation, v)
+            val own = facing(rotation)
+            north.rotation(own)
+            // Just after Kav starts listening, a moment for the magnetometer's north before any heading is told, so the
+            // arrow never shows the rotation sensor's old north first.
+            if (!north.ready && magnetometer != null && magnetOk &&
+                android.os.SystemClock.elapsedRealtime() - startMs < NORTH_WAIT_MS) return
+            if (declination == null) declination = place()?.let { (lat, lon) ->
+                android.hardware.GeomagneticField(lat.toFloat(), lon.toFloat(), 0f, System.currentTimeMillis()).declination
+            }
+            val raw = ((north.heading(own) + (declination ?: 0f)) % 360f + 360f) % 360f
             val previous = smoothed
             val next = if (previous == null) raw else {
                 var delta = raw - previous
@@ -2133,9 +2176,16 @@ fun trackHeading(ctx: Context, onHeading: (Float) -> Unit): () -> Unit {
             published = next
             onHeading(next)
         }
-        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+        // A magnetometer the phone itself calls unreliable (before its figure-eight) says nothing of north.
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+            if (sensor?.type == Sensor.TYPE_MAGNETIC_FIELD) magnetOk = accuracy != SensorManager.SENSOR_STATUS_UNRELIABLE
+        }
     }
     sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
+    if (accelerometer != null && magnetometer != null) {
+        sm.registerListener(listener, accelerometer, SensorManager.SENSOR_DELAY_UI)
+        sm.registerListener(listener, magnetometer, SensorManager.SENSOR_DELAY_UI)
+    }
     return { sm.unregisterListener(listener) }
 }
 
@@ -2315,6 +2365,8 @@ object Prefs {
     // The language of the map's own names (MapFile.labels), Hebrew until chosen: the map as it was before the choice.
     fun buildings3d(ctx: Context): Boolean = store(ctx).getBoolean("buildings3d", false)
     fun setBuildings3d(ctx: Context, on: Boolean) = store(ctx).edit().putBoolean("buildings3d", on).apply()
+    fun ghostBuses(ctx: Context): Boolean = store(ctx).getBoolean("ghostBuses", false)
+    fun setGhostBuses(ctx: Context, on: Boolean) = store(ctx).edit().putBoolean("ghostBuses", on).apply()
     fun mapLabels(ctx: Context): Lang = if (store(ctx).getString("mapLabels", null) == "en") Lang.EN else Lang.HE
     fun setMapLabels(ctx: Context, lang: Lang) = store(ctx).edit().putString("mapLabels", lang.code).apply()
 
@@ -2754,6 +2806,7 @@ object Prefs {
             .put("kavServerKey", if (kavServerDevice(ctx).isEmpty()) kavServerKey(ctx) else "")
             .put("mapType", mapType(ctx).name.lowercase())
             .put("buildings3d", buildings3d(ctx))
+            .put("ghostBuses", ghostBuses(ctx))
             .put("seen", seen(ctx).name)
             .apply { seenPlace(ctx)?.let { put("seenPlace", json(it)) } }
             .put("filters", org.json.JSONObject().apply { ResultFilter.entries.forEach { put(it.name, it in on) } })
@@ -2819,6 +2872,7 @@ object Prefs {
             ?: run { if (o.has("googleCrowd")) e.putString("crowdSource", crowdFromGoogle(o.optBoolean("googleCrowd"))) }
         o.optString("mapType").takeIf { it in mapTypes }?.let { e.putString("mapType", it) }
         if (o.has("buildings3d")) e.putBoolean("buildings3d", o.optBoolean("buildings3d"))
+        if (o.has("ghostBuses")) e.putBoolean("ghostBuses", o.optBoolean("ghostBuses"))
         o.optString("seen").takeIf { n -> Seen.entries.any { it.name == n } }?.let { e.putString("seen", it) }
         o.optJSONObject("seenPlace")?.let { place(it) }?.takeIf(::inIsrael)?.let { e.putString("seenPlace", json(it).toString()) }
         if (o.has("showCo2")) e.putBoolean("showCo2", o.optBoolean("showCo2"))
