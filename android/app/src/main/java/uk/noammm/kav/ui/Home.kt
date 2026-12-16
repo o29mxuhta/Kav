@@ -70,7 +70,6 @@ internal fun HomeScreen(
     var editSaved by remember { mutableStateOf(false) }
     val savedTrips = model.savedTrips
     var reminderFor by remember { mutableStateOf<SavedTrips.Entry?>(null) }
-    reminderFor?.let { SavedTripReminderSheet(it) { reminderFor = null } }
     androidx.activity.compose.BackHandler(allTrips || allSaved) { allTrips = false; allSaved = false }
     androidx.compose.animation.AnimatedContent(
         targetState = allTrips to allSaved, modifier = Modifier.fillMaxSize(),
@@ -315,6 +314,8 @@ internal fun HomeScreen(
 
     // Follow's sheet, from the on-bus card in the list above (OnBus.kt).
     OnBusSheet(model)
+    // A saved trip's reminder, from its bell.
+    reminderFor?.let { SavedTripReminderSheet(it) { reminderFor = null } }
     if (creating) FavouriteEditor(
         existing = null,
         onSave = { name, icon ->
@@ -376,7 +377,7 @@ private val RECENT_INSET = K.gap4 + 24.dp + K.gap3
 internal fun RecentTripRow(trip: RecentTrip, onClick: () -> Unit) {
     ListRow(
         trip.to.name,
-        subtitle = trip.from?.name?.takeUnless { it in SAVED_STARTS }?.let { T("from $it", heJoin("מ", it, "־")) }
+        subtitle = trip.from?.name?.takeUnless { it in SAVED_STARTS }?.let { T("from $it", fromPlaceHe(it)) }
             ?: T("from Current location", "מהמיקום הנוכחי"),
         value = tripWhen(trip.at),
         leading = { Icon(Icons.Rounded.Schedule, contentDescription = null, tint = K.textTertiary, modifier = Modifier.size(24.dp)) },
@@ -412,13 +413,19 @@ private fun SavedTripBell(entry: SavedTrips.Entry, onClick: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val revision = uk.noammm.kav.SavedTripReminders.revision.intValue
     val rule = remember(entry.id, revision) { uk.noammm.kav.SavedTripReminders.rule(ctx, entry.id) }
-    val active = rule != null && uk.noammm.kav.SavedTripReminders.allowed(ctx) && rule.next > 0
+    val active = rule != null && uk.noammm.kav.SavedTripReminders.allowed(ctx) &&
+        uk.noammm.kav.data.SavedTripReminderTimes.on(rule.next, rule.repeat)
     val label = if (rule == null) T("Set reminder for ${entry.journey.toLabel}", "הגדרת תזכורת ל${entry.journey.toLabel}")
         else T("Edit reminder for ${entry.journey.toLabel}", "עריכת תזכורת ל${entry.journey.toLabel}")
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        KavIconButton(if (active) Icons.Rounded.Notifications else Icons.Rounded.NotificationsNone, label, onClick,
+    // TalkBack hears the minutes with the bell, not as part of the trip's row the caption sits in.
+    val said = if (active && rule != null) label + ", " + T("${rule.minutes} minutes before", "${rule.minutes} דקות לפני") else label
+    // At the row's end, the bell where every other trip's bell is and its caption under it to the same edge: the caption
+    // is wider than the bell, and centered over it the bell left the column.
+    Column(horizontalAlignment = Alignment.End) {
+        KavIconButton(if (active) Icons.Rounded.Notifications else Icons.Rounded.NotificationsNone, said, onClick,
             tint = if (active) K.accentInk else K.textTertiary)
-        if (active && rule != null) Text(T("${rule.minutes} min before", "${rule.minutes} דק׳ לפני"), style = K.type.caption, color = K.accentInk)
+        if (active && rule != null) Text(T("${rule.minutes} min before", "${rule.minutes} דק׳ לפני"), style = K.type.caption, color = K.accentInk,
+            modifier = Modifier.clearAndSetSemantics {})
     }
 }
 
