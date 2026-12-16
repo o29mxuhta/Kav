@@ -27,8 +27,8 @@ android {
         applicationId = "uk.noammm.kav"
         minSdk = 26
         targetSdk = 35
-        versionCode = 56
-        versionName = "5.4.1"
+        versionCode = 115
+        versionName = "5.4.1-fork.13"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // MapLibre's renderer is native code. Every phone Kav can reach is arm64;
         // x86_64 stays so the release APK still installs on the emulator.
@@ -67,13 +67,12 @@ android {
         val res = project.layout.buildDirectory.dir("generated/kavDevId/res").get().asFile
         File(res, "values/strings.xml").apply {
             parentFile.mkdirs()
-            writeText("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <string name=\"app_name\">Kav $id</string>\n</resources>\n")
+            writeText("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <string name=\"app_name\">Kav Dev</string>\n</resources>\n")
         }
         for (type in listOf("debug", "release")) {
             buildTypes.getByName(type).applicationIdSuffix = ".$id"
             sourceSets.getByName(type).res.srcDirs(res)
         }
-        buildTypes.getByName("release").isProfileable = true
     }
 
     compileOptions {
