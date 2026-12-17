@@ -62,6 +62,9 @@ import javax.crypto.spec.SecretKeySpec
 // destination its page says it arrived for ARRIVED_KEPT_S, with no place in it; ended any other way, it's gone at once.
 // The rider stops it whenever they like: from its notification, navigation or the Share sheet.
 object LiveShare {
+    // Kav Dev does not offer live links until its sharing backend and follower page are verified together.
+    const val ENABLED = false
+
     // Where the link is and what makes it work: the server, its id and the token that changes and ends it there, the
     // key that locks it, and which trip it's for: the trip shared and each planned again from it on the way, kept here
     // as a trip kept on the phone doesn't remember what it was planned again from.
@@ -125,6 +128,7 @@ object LiveShare {
     // message that sends it: where to and when, which Kav writes itself as the link's page can't say it to a chat. Off
     // the main thread: it asks the network. A trip shared already gives the same link again.
     fun start(ctx: Context, j: ActiveJourney, step: Int, fix: Fix?): String {
+        check(ENABLED) { "Live trip sharing is not enabled" }
         synchronized(lock) {
             load(ctx)
             share?.takeIf { belongs(it, j) }?.let { return savedMessage(ctx) ?: messageFor(ctx, j, it.url) }
@@ -150,6 +154,7 @@ object LiveShare {
 
     // Each trip tick, with Kav on screen or not (MainActivity's trip loop, TripService's tick), off the main thread.
     fun tick(ctx: Context, j: ActiveJourney, step: Int, fix: Fix?) {
+        if (!ENABLED) return
         val s = synchronized(lock) { load(ctx); share } ?: run { ending(ctx); return }
         if (!belongs(s, j)) { stop(ctx); return }
         synchronized(lock) { if (s.trips.add(tripKey(j.trip)) && share === s) keep(ctx, s) }
@@ -200,11 +205,16 @@ object LiveShare {
     private fun later(s: Share, now: Long) = synchronized(lock) { s.sentAt = 0; s.sent = ""; s.retryAt = now + RETRY_S }
 
     // The trip has arrived, as the trip's loops see it a little before it ends (Progress.kt's arrivedAtEnd).
-    fun arriving(arr: Long) { lastKind = "arrive"; lastArr = arr }
+    fun arriving(arr: Long) {
+        if (!ENABLED) return
+        lastKind = "arrive"
+        lastArr = arr
+    }
 
     // The trip under way is gone (ended, arrived, or Kav found none). Arrived: the page says so for ARRIVED_KEPT_S, with
     // no place in it. Any other end: the link goes at once.
     fun tripGone(ctx: Context) {
+        if (!ENABLED) return
         val s = synchronized(lock) { load(ctx); share } ?: run { ending(ctx); return }
         val now = System.currentTimeMillis() / 1000
         if (lastKind != "arrive" || lastArr == 0L || now > lastArr + LATE_ARRIVAL_S) { stop(ctx); return }
@@ -227,6 +237,7 @@ object LiveShare {
 
     // Stops it now: the link's page says it isn't shared any more. Tried again later when the phone is offline.
     fun stop(ctx: Context) {
+        if (!ENABLED) return
         val s = synchronized(lock) { load(ctx); share.also { if (it != null) keep(ctx, null) } }
         cancelNotice(ctx)
         if (s == null) return

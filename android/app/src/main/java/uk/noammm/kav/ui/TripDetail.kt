@@ -267,7 +267,7 @@ fun TripDetailScreen(
     SharePicture(share, r)
     // The trip under way (this one, or one it was planned again from) can be shared live too (LiveShare).
     val underWay = model.activeJourney?.takeIf { it.trip === trip || it.before.any { b -> b === trip } }
-    val startLive: (suspend () -> String)? = underWay?.let { j ->
+    val startLive: (suspend () -> String)? = underWay?.takeIf { uk.noammm.kav.LiveShare.ENABLED }?.let { j ->
         { withContext(Dispatchers.IO) { uk.noammm.kav.LiveShare.start(ctx, model.activeJourney ?: j, model.journeyStep, model.fix) } }
     }
     if (sharingOpen) ShareSheet(share, r, startLive) { sharingOpen = false }
