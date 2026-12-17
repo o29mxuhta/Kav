@@ -69,6 +69,7 @@ import uk.noammm.kav.data.TripShare
 import uk.noammm.kav.data.Updates
 import androidx.compose.material.icons.rounded.Apartment
 import androidx.compose.material.icons.rounded.DirectionsBus
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.DownloadForOffline
@@ -104,6 +105,8 @@ fun SettingsScreen(model: KavModel, active: Boolean = true, onClose: () -> Unit)
     // Arranging Home's cards (HomeOrder.kt), opened from the Look page. A sheet, so it sits beside the page rather than
     // inside its scrolling column.
     var reorder by remember { mutableStateOf(false) }
+    // What Experimental is, in a popup from the (i) on its page's bar.
+    var experimentalInfo by remember { mutableStateOf(false) }
     LaunchedEffect(active) { if (!active) { page = null; choosing = false; reorder = false } }
     LaunchedEffect(SettingsNav.wanted) { SettingsNav.wanted?.let { page = it; SettingsNav.wanted = null } }
     androidx.activity.compose.BackHandler(page != null) { page = null }
@@ -224,6 +227,11 @@ fun SettingsScreen(model: KavModel, active: Boolean = true, onClose: () -> Unit)
     // Third-party extensions, their sources, and safe mode (ExtensionsScreen.kt).
     part("extensions", T("Extensions", "תוספים"), extensionsSummary(ctx)) { ExtensionsPage() }
 
+    // What Kav is still trying out, each its own switch. Not one of the pages extensions are given (Parts.SETTINGS_PAGES).
+    part("experimental", T("Experimental", "ניסיוני"), experimentalSummary()) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = K.gap3)) { ExperimentalChoices() }
+    }
+
     part(
         "kav",
         "Kav",
@@ -298,6 +306,8 @@ fun SettingsScreen(model: KavModel, active: Boolean = true, onClose: () -> Unit)
                     if (headAdd != null || headCheck != null) ScreenHeader(headTitle, back = headBack) {
                         headCheck?.let { ExtCheckButton(it) }
                         headAdd?.let { KavIconButton(Icons.Rounded.Add, T("Add a source", "הוספת מקור"), it, floating = true, tint = K.text) }
+                    } else if (open.id == "experimental") ScreenHeader(headTitle, back = headBack) {
+                        KavIconButton(Icons.Rounded.Info, T("About experimental settings", "על ההגדרות הניסיוניות"), { experimentalInfo = true }, floating = true, tint = K.text)
                     } else ScreenHeader(headTitle, "", back = headBack)
                 }
                 Column(Modifier.padding(horizontal = K.gap1)) {
@@ -318,6 +328,7 @@ fun SettingsScreen(model: KavModel, active: Boolean = true, onClose: () -> Unit)
         }
     }
     if (reorder && !OldHome.on) HomeOrderSheet { reorder = false }
+    if (experimentalInfo) ExperimentalNotice { experimentalInfo = false }
     SeenPlacePicker(model, choosing) { choosing = false }
     }
 }
@@ -351,7 +362,7 @@ private class SettingsPart(val id: String, val title: String, val summary: Strin
 private val SETTINGS_GROUPS = listOf(
     listOf("trips", "paying"),
     listOf("look", "language", "map"),
-    listOf("privacy", "extensions", "kav"),
+    listOf("privacy", "extensions", "experimental", "kav"),
 )
 
 @Composable
@@ -598,9 +609,26 @@ internal fun MapChoices() {
         )) row { MapTypeChoice(mapName(t), look, MapFile.type == t) { pick(t) } }
     }
     MapDownload()
-    ListGroup(Modifier.padding(top = K.gap6)) {
+}
+
+private fun ghostBusesTitle() = T("Estimated real-time live location", "מיקום משוער בזמן אמת")
+
+// What Experimental is, behind the (i) on its page's bar.
+@Composable
+private fun ExperimentalNotice(onClose: () -> Unit) {
+    Popup(onClose, { KavButton(T("Got it", "הבנתי"), onClose, wide = true) }) {
+        Text(T("Experimental", "ניסיוני"), style = K.type.title)
+        Text(T("Kav is testing these. They may change or go away.", "אלה דברים שKav מנסה, והם עשויים להשתנות או להיעלם."), style = K.type.body)
+    }
+}
+
+// Settings › Experimental: each thing being tried as its own switch.
+@Composable
+private fun ExperimentalChoices() {
+    val ctx = LocalContext.current
+    ListGroup(Modifier.padding(top = K.gap2)) {
         row {
-            ToggleRow(T("Estimated live location (experimental)", "מיקום משוער בזמן אמת (ניסיוני)"), MapFile.ghostBuses, {
+            ToggleRow(ghostBusesTitle(), MapFile.ghostBuses, {
                 Icon(Icons.Rounded.DirectionsBus, contentDescription = null, tint = toggleInk(MapFile.ghostBuses), modifier = Modifier.size(20.dp))
             }, titleMaxLines = Int.MAX_VALUE, info = T(
                 "The solid bus shows the last report. A faint bus estimates where it is now, only while reports are fresh and it's moving.",
@@ -611,6 +639,10 @@ internal fun MapChoices() {
         }
     }
 }
+
+// What is on in Experimental, by name, for Settings' list.
+private fun experimentalSummary(): String =
+    listOfNotNull(if (MapFile.ghostBuses) ghostBusesTitle() else null).joinToString(" · ").ifEmpty { T("Off", "כבוי") }
 
 // Map providers in the order the map's choice lists them, Kav's own first, each with its maps.
 private val MAP_PROVIDERS = listOf(

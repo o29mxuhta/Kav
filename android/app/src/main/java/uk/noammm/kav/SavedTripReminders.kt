@@ -67,19 +67,29 @@ internal object SavedTripReminders {
     val revision = mutableIntStateOf(0)
 
     data class Rule(val anchor: Long, val minutes: Int, val repeat: Boolean, val next: Long = anchor,
-        val after: Long = 0, val retry: Long = 0, val unverified: Boolean = false, val server: String = "")
+        val after: Long = 0, val retry: Long = 0, val unverified: Boolean = false, val server: String = "",
+        val noRoute: Boolean = false, val days: Int = Times.WEEKDAYS)
+
+    enum class Notice { DEPARTURE, NO_ROUTE }
 
     private fun store(ctx: Context) = ctx.getSharedPreferences("saved-trip-reminders", Context.MODE_PRIVATE)
     private fun now() = System.currentTimeMillis() / 1000
     private fun changed() { android.os.Handler(android.os.Looper.getMainLooper()).post { revision.intValue++ } }
 
-    fun rule(ctx: Context, id: Long): Rule? = store(ctx).getString(id.toString(), null)?.let { text ->
-        runCatching {
-            val o = JSONObject(text)
-            Rule(o.getLong("anchor"), o.getInt("minutes"), o.getBoolean("repeat"), o.getLong("next"),
-                o.optLong("after"), o.optLong("retry"), o.optBoolean("unverified"), o.optString("server"))
-        }.getOrNull()
-    }
+    fun rule(ctx: Context, id: Long): Rule? = store(ctx).getString(id.toString(), null)?.let(::read)
+
+    // A reminder kept before its days could be chosen has none stored and repeats Sunday to Thursday, as it did.
+    internal fun read(text: String): Rule? = runCatching {
+        val o = JSONObject(text)
+        Rule(o.getLong("anchor"), o.getInt("minutes"), o.getBoolean("repeat"), o.getLong("next"),
+            o.optLong("after"), o.optLong("retry"), o.optBoolean("unverified"), o.optString("server"), o.optBoolean("noRoute"),
+            (o.optInt("days", Times.WEEKDAYS) and 0x7F).takeIf { it != 0 } ?: Times.WEEKDAYS)
+    }.getOrNull()
+
+    internal fun text(rule: Rule): String = JSONObject()
+        .put("anchor", rule.anchor).put("minutes", rule.minutes).put("repeat", rule.repeat).put("next", rule.next)
+        .put("after", rule.after).put("retry", rule.retry).put("unverified", rule.unverified).put("server", rule.server)
+        .put("noRoute", rule.noRoute).put("days", rule.days).toString()
 
     private fun rules(ctx: Context): Map<Long, Rule> = store(ctx).all.keys.mapNotNull { key ->
         key.toLongOrNull()?.let { id -> rule(ctx, id)?.let { id to it } }
@@ -87,15 +97,13 @@ internal object SavedTripReminders {
 
     private fun write(ctx: Context, id: Long, rule: Rule?) {
         val e = store(ctx).edit()
-        if (rule == null) e.remove(id.toString()) else e.putString(id.toString(), JSONObject()
-            .put("anchor", rule.anchor).put("minutes", rule.minutes).put("repeat", rule.repeat).put("next", rule.next)
-            .put("after", rule.after).put("retry", rule.retry).put("unverified", rule.unverified).put("server", rule.server).toString())
+        if (rule == null) e.remove(id.toString()) else e.putString(id.toString(), text(rule))
         e.apply()
     }
 
     @Synchronized fun save(ctx: Context, id: Long, rule: Rule): Boolean {
         if (!Times.canSet(rule.anchor, rule.minutes, now()) || !allowed(ctx) ||
-            (rule.repeat && (!Times.repeatsOn(Times.date(rule.anchor)) || rule.server.isEmpty()))) return false
+            (rule.repeat && (!Times.repeatsOn(Times.date(rule.anchor), rule.days) || rule.server.isEmpty()))) return false
         if (SavedTrips.read(SavedTrips.dir(ctx), id) == null) return false
         write(ctx, id, rule)
         NotificationManagerCompat.from(ctx).cancel(id.toString(), JOB)
@@ -105,12 +113,13 @@ internal object SavedTripReminders {
         return true
     }
 
-    @Synchronized fun updatePending(ctx: Context, id: Long, minutes: Int): Boolean {
+    @Synchronized fun updatePending(ctx: Context, id: Long, minutes: Int, days: Int): Boolean {
         val current = rule(ctx, id) ?: return false
-        if (!current.repeat || !allowed(ctx) || minutes !in 1..1440) return false
+        if (!current.repeat || !allowed(ctx) || minutes !in 1..1440 || days == 0) return false
         val oldNext = current.next
-        val next = if (Times.canSet(oldNext, minutes, now())) oldNext else 0L
-        write(ctx, id, current.copy(minutes = minutes, next = next, retry = 0, unverified = false))
+        // A departure already found stays only while it is still on one of the days.
+        val next = if (Times.canSet(oldNext, minutes, now()) && Times.repeatsOn(Times.date(oldNext), days)) oldNext else 0L
+        write(ctx, id, current.copy(minutes = minutes, days = days, next = next, retry = 0, unverified = false, noRoute = next > 0 && current.noRoute))
         scheduleAlarm(ctx)
         planNext(ctx)
         changed()
@@ -146,8 +155,8 @@ internal object SavedTripReminders {
             }
             if (r.next > 0 && Times.at(r.next, r.minutes) <= t) {
                 // Consume even if Android woke after departure or blocked posting. Do not catch up with stale reminders.
-                if (Times.due(r.next, r.minutes, t) && allowed(ctx)) post(ctx, entry, r.next, t)
-                write(ctx, id, if (r.repeat) r.copy(next = 0, after = r.next, retry = 0, unverified = false) else null)
+                notice(r, allowed(ctx), t)?.let { post(ctx, entry, r.next, t, it) }
+                write(ctx, id, if (r.repeat) r.copy(next = 0, after = r.next, retry = 0, unverified = false, noRoute = false) else null)
             }
         }
         scheduleAlarm(ctx)
@@ -165,7 +174,7 @@ internal object SavedTripReminders {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
     }
 
-    private fun target(r: Rule, t: Long) = Times.nextWeekday(r.anchor, r.after, r.minutes, t)
+    private fun target(r: Rule, t: Long) = Times.nextWeekday(r.anchor, r.after, r.minutes, t, r.days)
 
     @Synchronized internal fun planNext(ctx: Context) {
         val jobs = ctx.getSystemService(JobScheduler::class.java) ?: return
@@ -198,28 +207,40 @@ internal object SavedTripReminders {
             val d = (answer as? SavedTripDeparture.Result.Found)?.routes?.firstOrNull { Times.matches(it.trip.dep, at) }
             synchronized(this) {
                 if (rule(ctx, id) != r) return@synchronized
-                val current = now()
-                val next = when {
-                    d != null && Times.canSet(d.trip.dep, r.minutes, current) -> r.copy(next = d.trip.dep, retry = 0, unverified = false)
-                    answer == SavedTripDeparture.Result.Unavailable && Times.canSet(at, r.minutes, current) ->
-                        r.copy(retry = minOf(current + RETRY, Times.at(at, r.minutes)), unverified = true)
-                    else -> r.copy(after = at, retry = 0, unverified = false)
-                }
-                write(ctx, id, next)
+                write(ctx, id, planned(r, d?.trip?.dep, answer == SavedTripDeparture.Result.Unavailable, at, now()))
                 scheduleAlarm(ctx)
                 changed()
             }
         }
     }
 
-    private fun post(ctx: Context, entry: SavedTrips.Entry, departure: Long, now: Long) {
+    // What the look ahead makes of a repeating reminder's day (at: the kept time on it): the departure found then; a try
+    // again later while the planner can't be asked; the kept time with a notice that the trip has no route then; or,
+    // once its reminder time has passed, nothing that day.
+    internal fun planned(r: Rule, departure: Long?, unavailable: Boolean, at: Long, now: Long): Rule = when {
+        departure != null && Times.canSet(departure, r.minutes, now) -> r.copy(next = departure, retry = 0, unverified = false, noRoute = false)
+        unavailable && Times.canSet(at, r.minutes, now) ->
+            r.copy(retry = minOf(now + RETRY, Times.at(at, r.minutes)), unverified = true, noRoute = false)
+        departure == null && !unavailable && Times.canSet(at, r.minutes, now) -> r.copy(next = at, retry = 0, unverified = false, noRoute = true)
+        else -> r.copy(after = at, retry = 0, unverified = false, noRoute = false)
+    }
+
+    // What a reminder posts now: nothing once it is removed, while notifications are blocked or outside its time.
+    internal fun notice(r: Rule?, allowed: Boolean, now: Long): Notice? = when {
+        r == null || !allowed || r.next <= 0 || !Times.due(r.next, r.minutes, now) -> null
+        r.noRoute -> Notice.NO_ROUTE
+        else -> Notice.DEPARTURE
+    }
+
+    private fun post(ctx: Context, entry: SavedTrips.Entry, departure: Long, now: Long, notice: Notice) {
         val nm = NotificationManagerCompat.from(ctx)
         T.lang = Prefs.lang(ctx)
         Shown.twelveHour = Prefs.twelveHour(ctx)
         nm.createNotificationChannel(NotificationChannelCompat.Builder(CHANNEL, NotificationManagerCompat.IMPORTANCE_HIGH)
             .setName(T("Saved trip reminders", "תזכורות לנסיעות שמורות")).build())
         val time = clockFormat().format(Date(departure * 1000))
-        val text = entry.journey.toLabel + " · " + T("Planned departure at $time", "יציאה מתוכננת בשעה $time")
+        val text = entry.journey.toLabel + " · " + if (notice == Notice.NO_ROUTE) T("No route at $time today", "היום אין מסלול בשעה $time")
+            else T("Planned departure at $time", "יציאה מתוכננת בשעה $time")
         val tap = Intent(ctx, MainActivity::class.java).setAction(ACTION_OPEN)
             .setData(android.net.Uri.fromParts("kav-saved-trip", entry.id.toString(), null))
             .putExtra(EXTRA_SAVED_TRIP, entry.id).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
