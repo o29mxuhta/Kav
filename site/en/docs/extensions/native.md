@@ -124,6 +124,7 @@ declares it too:
 | `kav.prefs()` | `"api": 5` |
 | `kav.trips()` | `"api": 5` and a contribution `trips.history` ([hooks.md](/en/docs/extensions/hooks#the-riders-trips-tripshistory-and-tripsfollow-api-5)) |
 | `kav.onTrip(...)` | `"api": 5` and a contribution `trips.follow` (the same) |
+| `kav.allows(capability)` | API 5 on Kav builds that expose the method, and a declared contribution for that switch |
 | `kav.widget("next", ...)`, `kav.refreshWidget("next")` | `"api": 5`, a contribution `widget.provide` and the widget `{"id": "next", ...}` under `widgets` ([screens.md](/en/docs/extensions/screens#home-screen-widgets)) |
 | `kav.part("screen.overlay", "after", ...)` | `"api": 5` and a contribution `part.screen.overlay` ([below](#over-the-whole-screen)) |
 | `kav.capture(...)`, `kav.captureBehind(...)`, `kav.pieces()` | `"api": 5` and a contribution `screen.capture` (the same) |
@@ -168,6 +169,7 @@ class Hello : KavExtension {
 | `prefs()` | API 5: the rider's display settings as JSON text, `{"stopNames": "en", "clock": 24, "locale": "en"}` ([hooks.md](/en/docs/extensions/hooks#planner-tabs-and-display-settings)) |
 | `trips()` | API 5: the rider's recent trips as JSON text, `null` until the rider allows it ([hooks.md](/en/docs/extensions/hooks#the-riders-trips-tripshistory-and-tripsfollow-api-5)) |
 | `onTrip(listener)` | API 5: told as the trip the rider follows starts, moves from step to step and ends, once the rider allows it (the same) |
+| `allows(capability)` | API 5 on builds that expose the method: checks your own declared trip or card switch without changing it |
 | `widget(id, widget)` | API 5: a home screen widget's content, as JSON text Kav draws, and its taps ([screens.md](/en/docs/extensions/screens#home-screen-widgets)) |
 | `refreshWidget(id)` | API 5: asks Kav to ask that widget for its content again now |
 | `stops(query)` | API 5: stops from Kav's timetable on the phone, nearest first or by name ([below](#kavs-timetable-live-vehicles-and-ride-history)) |
@@ -247,6 +249,11 @@ anything slow on a thread of your own.
 pickers, `place`, `stop`, `time`, `date` and `color`, drawn by Kav on your extension's page
 ([screens.md](/en/docs/extensions/screens#settings)).
 
+On Kav builds that expose `allows`, check your own switches for `trips.history`, `trips.follow`, `slot.home`,
+`slot.results`, `slot.trip` or `slot.stop`. The capability must be declared in your manifest. The call reads the
+switch and does not grant permission. To open your installed extension's page, call `settings.page.open` with
+`{"page":"extensions","extension":"<your Kav.id()>"}`. Without a valid installed ID, it opens the Extensions list.
+
 **Hooks** (`provide`) take JSON text and answer JSON text. [hooks.md](/en/docs/extensions/hooks) has every field:
 
 | Name | Input | Answer |
@@ -287,6 +294,7 @@ ui.blocks(c, pageJson)                                    // a whole screen from
 val text = ui.color("text")                               // ARGB, 0 for a name Kav doesn't know
 val gap = ui.dp("gap3")                                   // dp
 val size = ui.textSize("body")                            // sp
+val font = ui.typeface(c, 400)                           // Kav's current font at weight 400, if supported
 ```
 
 - Icons for `row` and `iconButton`: `back`, `star`, `heart`, `bus`, `train`, `walk`, `bike`, `clock`, `map`, `pin`, `info`, `warning`,
@@ -296,6 +304,9 @@ val size = ui.textSize("body")                            // sp
   `realtime`, `accent`.
 - Sizes (`dp`): `rCard`, `rSheet`, `rTile`, `rBadge`, `gap1` to `gap8`. Text styles (`textSize`): `largeTitle`,
   `title`, `headline`, `body`, `subhead`, `caption`.
+- `typeface(c, weight)` returns Kav's current theme or font pack font, or its default font. Ask again when creating
+  the view. Extension sheets and dialogs follow Kav's language direction; on supported builds, a downward swipe
+  dismisses an extension sheet once its content is at the top.
 - The `Changed<T>` callbacks (`switchRow`, `textField`) are told each new value.
 - A multi-line `textField` grows as it fills and Enter makes a new line. On a one-line one, `action` is the keyboard's
   key: `next` (on to the next field), `done`, `search` or `go`.
@@ -315,6 +326,7 @@ shape; adding one with an id you used before replaces it.
 ```kotlin
 val map = kav.map()
 map.marker("star", null, 32.0725, 34.7795, Color.RED, starBitmap)       // icon centered on the place; null: a dot
+map.marker("side", null, 32.0725, 34.7795, Color.RED, starBitmap, 12f, -8f) // if supported: right, up
 map.line("route", "live", doubleArrayOf(32.06, 34.77, 32.07, 34.78), 0xFF7B1FA2.toInt(), 6f)
 map.area("park", null, doubleArrayOf(32.070, 34.771, 32.072, 34.772, 32.070, 34.774), 0x5500C853, 0xFF00C853.toInt())
 map.remove("route")
@@ -324,6 +336,9 @@ map.stopLook { stop, name, lat, lon ->                                  // your 
     if (stop.endsWith("0")) KavMap.Look(0, 0, squareBitmap) else KavMap.Look(0xFFC8E6C9.toInt(), 0xFF1B5E20.toInt(), null)
 }
 ```
+
+On builds that expose the marker overload, `dxDp` and `dyDp` move an icon in screen coordinates: positive is right
+and down. The distance stays fixed as the map zooms or turns, and taps follow the icon. Dots are not offset.
 
 `stopLook` is asked once per stop (its reference is `"il.mot/gtfs/stop/<code>"`) and the answer is kept until you
 set a look again, so keep it quick. Return `null` for Kav's own look for that stop; `stopLook(null)` gives every stop
@@ -338,7 +353,9 @@ transit data, and a ride you add is your own, so none of these needs a contribut
 ```kotlin
 // Stops: any of near, name, mode (the GTFS route type of its lines, a train station 2), code; limit 20 by default.
 val stations = kav.stops("""{"near": [32.08, 34.78], "mode": 2, "limit": 5}""")
-// [{"stop": "il.mot/gtfs/stop/37292", "code": 37292, "name": "...", "nameHe": "...", "city": "...", "lat", "lon", "mode": 2, "platform": "", "metres": 840}]
+// [{"stop": "il.mot/gtfs/stop/37292", "code": 37292, "name": "...", "nameHe": "...", "nameEn": "...", "city": "...", "lat", "lon", "mode": 2, "platform": "", "metres": 840}]
+
+// name follows Kav's display settings. nameHe and nameEn are the timetable names; nameEn is empty if unavailable.
 
 // Off the main thread: these two ask the network.
 val buses = kav.vehicles("""{"line": "37"}""")            // or {"near": [lat, lon], "km": 1}, or both
@@ -441,7 +458,7 @@ for the screen it was asked from, so `kavAction` on one of those works while tha
 | `line.save` | `{"lines": [keys]}` | a line saved or removed: `KavModel.saveLines` | `MainActivity.kt:476` |
 | `settings.open` | `{}` | Home's Settings button: `ui/Home.kt` | `ui/Home.kt:108` |
 | `tab.open` | `{"tab": "directions" \| "stations" \| "lines" \| "live" \| ...}` | a tap on the tab bar: `MainActivity.kt` `TabBar` | `MainActivity.kt:1548` |
-| `settings.page.open` | `{"page"}` | Opens a Settings page by ID. See the Settings parts below. | `ui/Settings.kt:266` |
+| `settings.page.open` | `{"page", "extension"?}` | Opens a Settings page by ID. For `"extensions"`, an installed extension ID opens its own page on supported builds. | `ui/ExtActions.kt` |
 | `pay.history.open` | `{"source": "home" \| "settings"}` | Opens ride history. Both entry points use the same default action. | `ui/PayHistory.kt:43` |
 | `plan.stop` | `{"end": "from" \| "to", "stop", "name", "place": {"name", "detail", "lat", "lon", "type", "mode"}}` | Sets the start or destination from a ministry or extension stop board and opens the planner. The default uses the coordinates in `place`. | `ui/ExtActions.kt:29` |
 | `live.show` | `{"show": "all" \| "vehicles" \| "stops"}` | Changes the Live map filter. | `ui/LiveScreen.kt:605` |
