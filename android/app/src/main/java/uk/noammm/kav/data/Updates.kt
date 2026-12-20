@@ -16,7 +16,11 @@ import java.net.URL
 object Updates {
     const val OWNER = "ImNoammm"
     const val REPO = "kav"
-    const val PAGE = "https://github.com/$OWNER/$REPO/releases"
+    // Where this fork's builds are updated from: the fork's own releases, not Noam's (whose official builds carry another
+    // signing key, so they would not install over a fork build). Map packs and the timetable still come from OWNER/REPO.
+    const val UPDATE_OWNER = "o29mxuhta"
+    const val UPDATE_REPO = "Kav"
+    const val PAGE = "https://github.com/$UPDATE_OWNER/$UPDATE_REPO/releases"
 
     class Release(
         val version: String,
@@ -31,8 +35,10 @@ object Updates {
     fun installedVersion(ctx: Context): String =
         runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "0"
 
+    // The fork's newest build: of its releases, the newest by number among those not drafts, tagged as a fork build
+    // ("-fork.") and with an APK. Its builds are pre-releases, which GitHub's own "latest" leaves out, so the list is read.
     fun latest(): Release {
-        val c = (RiderProxy.open(URL("https://api.github.com/repos/$OWNER/$REPO/releases/latest")) as HttpURLConnection).apply {
+        val c = (RiderProxy.open(URL("https://api.github.com/repos/$UPDATE_OWNER/$UPDATE_REPO/releases?per_page=30")) as HttpURLConnection).apply {
             connectTimeout = 10_000; readTimeout = 15_000
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
@@ -40,13 +46,28 @@ object Updates {
         }
         val code = c.responseCode
         if (code != 200) throw RuntimeException("GitHub HTTP $code")
-        val o = JSONObject(c.inputStream.use { String(it.readBytes(), Charsets.UTF_8) })
-        val assets = o.optJSONArray("assets")
-        val version = o.optString("tag_name").removePrefix("v").removePrefix("V")
-        val names = (0 until (assets?.length() ?: 0)).map { assets!!.optJSONObject(it)?.optString("name").orEmpty() }
-        val apk = assets?.optJSONObject(apkAt(names, version))
+        // The fork's newest build: of its releases, the newest by number among those not drafts, tagged as a fork build
+        // ("-fork.") and with an APK. Its builds are pre-releases, which GitHub's own "latest" leaves out, so the list is read.
+        val list = org.json.JSONArray(c.inputStream.use { String(it.readBytes(), Charsets.UTF_8) })
+        var best: JSONObject? = null
+        var bestApk: JSONObject? = null
+        for (i in 0 until list.length()) {
+            val o = list.optJSONObject(i) ?: continue
+            if (o.optBoolean("draft")) continue
+            val tag = o.optString("tag_name")
+            if (!tag.contains("-fork.")) continue
+            val assets = o.optJSONArray("assets")
+            val names = (0 until (assets?.length() ?: 0)).map { assets!!.optJSONObject(it)?.optString("name").orEmpty() }
+            val at = apkAt(names, tag.removePrefix("v").removePrefix("V"))
+            if (at < 0) continue
+            if (best == null || isNewer(tag.removePrefix("v").removePrefix("V"), best.optString("tag_name").removePrefix("v").removePrefix("V"))) {
+                best = o; bestApk = assets?.optJSONObject(at)
+            }
+        }
+        val o = best ?: throw RuntimeException("No fork release with an APK")
+        val apk = bestApk
         return Release(
-            version = version,
+            version = o.optString("tag_name").removePrefix("v").removePrefix("V"),
             name = o.optString("name"),
             notes = o.optString("body"),
             apkUrl = apk?.optString("browser_download_url")?.takeIf { it.isNotBlank() },
@@ -89,13 +110,24 @@ object Updates {
     )
 
     fun isNewer(remote: String, installed: String): Boolean {
-        val a = segments(remote); val b = segments(installed)
+        val remoteFork = forkSegments(remote)
+        val installedFork = forkSegments(installed)
+        val bothForks = remoteFork != null && installedFork != null
+        val a = if (bothForks) requireNotNull(remoteFork) else segments(remote)
+        val b = if (bothForks) requireNotNull(installedFork) else segments(installed)
         for (i in 0 until maxOf(a.size, b.size)) {
             val x = a.getOrElse(i) { 0 }; val y = b.getOrElse(i) { 0 }
             if (x != y) return x > y
         }
         return false
     }
+
+    // Keep the fork counter in the fourth slot even for older tags without a patch number.
+    // Otherwise 5.4-fork.9 looks like upstream 5.4.9 and sorts ahead of 5.4.1-fork.10.
+    private val forkVersion = Regex("""^(\d+)\.(\d+)(?:\.(\d+))?-fork\.(\d+)(?:-[a-z][a-z0-9-]*)?$""")
+
+    private fun forkSegments(v: String): List<Int>? = forkVersion.matchEntire(v)?.groupValues
+        ?.drop(1)?.map { it.toIntOrNull() ?: 0 }
 
     private fun segments(v: String): List<Int> =
         Regex("\\d+").findAll(v).map { it.value.toIntOrNull() ?: 0 }.toList()
