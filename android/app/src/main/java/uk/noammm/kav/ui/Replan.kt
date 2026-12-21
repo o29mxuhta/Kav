@@ -64,6 +64,12 @@ private const val OFF_WALK_FIXES = 3
 private const val OFF_WALK_S = 15L
 private const val OFF_WALK_GAP_S = 60L
 private const val OFF_WALK_ACCURACY_M = 50f
+// A walk walked again keeps its planned pace, but never quicker than this, seconds a metre: about 24 km/h, quicker than
+// anyone runs to a bus (walkSecondsAtPace()).
+private const val PACE_FASTEST = 0.15
+// And only when it was planned clearly faster than the planner walks, by this much: a walk planned at the planner's own
+// pace is walked again as the planner says.
+private const val PACE_KEPT = 0.9
 
 // The fixes off the walk in a row: since, the first one's time, 0 with none; last, the last fix looked at.
 internal data class OffWalk(val since: Long = 0, val fixes: Int = 0, val last: Long = 0) {
@@ -110,15 +116,28 @@ internal fun walkFromHere(trip: Transit.Itinerary, here: Pair<Double, Double>, t
     return planned.plan.itineraries.firstOrNull { it.legs.isNotEmpty() && it.legs.all { l -> l.kind == Transit.LegKind.WALK } }?.legs
 }
 
+// The seconds the planner's walk from here takes at the pace of the walk it replaces, when that walk was planned faster
+// than the planner walks (an extension's route laid out at a jog or a run, by "results.add"): a rider who took another
+// street keeps the pace they set out at. Never faster than PACE_FASTEST.
+internal fun walkSecondsAtPace(walkSeconds: Long, walkMeters: Int, plannedSeconds: Long, plannedMeters: Int): Long {
+    if (walkMeters <= 0 || plannedMeters <= 0 || plannedSeconds <= 0) return walkSeconds
+    val pace = maxOf(plannedSeconds.toDouble() / plannedMeters, PACE_FASTEST)
+    if (pace > PACE_KEPT * walkSeconds / walkMeters) return walkSeconds
+    return Math.round(walkMeters * pace)
+}
+
 // The trip with its walk's street part walked from here, leaving now: the planner's walk as one leg in its place, and
 // empty legs at its end for the rest of the legs it had, so every leg after it keeps its place (the lines chosen, the
 // alerts given). The legs after it in the walk, and the wait after the walk, move with its new end; the trip's own end
-// too when the walk ends it.
+// too when the walk ends it. The walk from here keeps the pace of the part it replaces (walkSecondsAtPace()).
 internal fun followedWalk(trip: Transit.Itinerary, step: Step.Walk, walk: List<Transit.Leg>, now: Long): Transit.Itinerary? {
     val run = streetLegs(step, trip) ?: return null
     if (walk.isEmpty() || walk.any { it.kind != Transit.LegKind.WALK }) return null
     val to = detourTarget(step, trip) ?: return null
-    val arrive = now + walk.sumOf { (it.arr - it.dep).coerceAtLeast(0) }
+    val arrive = now + walkSecondsAtPace(
+        walk.sumOf { (it.arr - it.dep).coerceAtLeast(0) }, walk.sumOf { it.meters },
+        run.sumOf { (trip.legs[it].arr - trip.legs[it].dep).coerceAtLeast(0) }, run.sumOf { trip.legs[it].meters },
+    )
     val first = trip.legs[run.first]
     val last = trip.legs[run.last]
     val walked = Transit.Leg(
@@ -261,6 +280,11 @@ internal fun rideGone(
 private fun reachStop(step: Step, waiting: Step.Wait, fix: Fix?, now: Long): Long? {
     if (step === waiting) return now
     val walk = (step as? Step.Walk)?.takeIf { it.toLeg == waiting.legIndex }?.leg ?: return null
+    return walkEnds(walk, fix, now)
+}
+
+// When a rider on a walk gets to its end, at the plan's pace over what is left of it (all of it with no fix).
+internal fun walkEnds(walk: Transit.Leg, fix: Fix?, now: Long): Long {
     val whole = (walk.arr - walk.dep).coerceAtLeast(0)
     val length = if (walk.shape.size >= 2) pathLength(walk.shape) else 0.0
     if (fix == null || length <= 0) return now + whole
@@ -506,9 +530,9 @@ internal fun replanned(journey: ActiveJourney, from: ReplanFrom, routeTypes: Lis
     val planned = KavPlan.plan(from.at, end, from.time * 1000, Transit.TIME_DEPARTURE, routeTypes, false, stopovers, planner)
     val now = System.currentTimeMillis() / 1000
     // On Kav's own planner, an extension that adds routes (ext/KavPlans.kt) may give the new route: theirs come first.
-    val added = if (trip.provider.isNotEmpty() || stopovers.isNotEmpty()) null else runCatching {
+    val added = if (trip.provider.isNotEmpty()) null else runCatching {
         uk.noammm.kav.ext.KavPlans.ask("replan", uk.noammm.kav.ext.KavPlans.Query(from.at, end, if (from.time > 0) from.time else now, 'd',
-            KavPlan.settings, routeTypes), now, planned.plan.laidOut().filterNot(planned.plan::isTaxiCard), planned.resolved,
+            KavPlan.settings, routeTypes, stopovers), now, planned.plan.laidOut().filterNot(planned.plan::isTaxiCard), planned.resolved,
             uk.noammm.kav.ext.Pipeline.routeJson(trip, journey.resolved))
     }.getOrNull()
     val found = added?.routes.orEmpty() + planned.plan.laidOut()
@@ -525,7 +549,8 @@ internal fun replanned(journey: ActiveJourney, from: ReplanFrom, routeTypes: Lis
         c.routes
     }
     val route = routes.firstOrNull { !planned.plan.isTaxiCard(it) && it.legs.isNotEmpty() } ?: return null
-    val next = switched(journey, from, route, resolved, stopovers)
+    // The trip's stops on the way stay all of them, the ones passed too: the legs kept still visit those.
+    val next = switched(journey, from, route, resolved, journey.stopovers.take(visitsDone) + stopovers)
     return next to stepAfterSwitch(next, from, current)
 }
 
