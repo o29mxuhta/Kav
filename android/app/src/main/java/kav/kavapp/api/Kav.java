@@ -40,9 +40,14 @@ public interface Kav {
      *  did, right after "eta") or "end" (reason "arrived", or "ended" when the rider ended it before). eta: when the
      *  trip gets there as Kav estimates it now, in seconds since 1970, the trip notification's "Arrive". step.alightAt:
      *  for a ride or a wait, when its ride gets to the stop the rider gets off at, as Kav estimates it now (as its
-     *  warning that a change won't work does), in seconds since 1970; null for other steps. A trip already under way is
+     *  warning that a change won't work does), in seconds since 1970; null for other steps. step.reachAt: on a walk, when
+     *  the rider gets to its end at the plan's pace from where they are; step.boardAt: on a walk to a ride or a wait,
+     *  when that bus leaves the stop (its live time when Kav has one), null when canceled; "reach" when either moved
+     *  to another minute, right after "eta" and "alight". A trip already under way is
      *  told at once, as "start". Only while the rider allows it on the extension's page; on a thread of Kav's, never the
-     *  main one. null stops it. Needs a contribution with capability "trips.follow"; without it, it throws. */
+     *  main one. null stops it. Needs a contribution with capability "trips.follow"; without it, it throws. Each event
+     *  also has stops: the trip's stops on the way, as the rider set them, each {"name", "lat", "lon", "stay",
+     *  "legIndex"}, legIndex the leg that leaves it. */
     default void onTrip(TripListener listener) {}
 
     /** API 5. Whether the rider has one of the extension's switches on now, on its page in Settings › Extensions: capability
@@ -124,20 +129,22 @@ public interface Kav {
     default String pieces() { return "[]"; }
 
     /** API 5. Kav's own trip planner, as Kav's search asks it. query, as JSON text: {"from": [lat, lon], "to": [lat, lon],
-     *  "at", "way", "settings", "modes"}: at in seconds since 1970 (0 or none for now), way "d" to leave at it or "a" to
-     *  get there by it, settings the planner settings' four letters (pace s/n/f, walking l/n/m, changes n/f, time at the
-     *  stop t/n/r; the rider's own by default), modes the route types (all by default). Answers {"routes": [...]}, each
+     *  "at", "way", "settings", "modes", "stops"}: at in seconds since 1970 (0 or none for now), way "d" to leave at it or
+     *  "a" to get there by it, settings the planner settings' four letters (pace s/n/f, walking l/n/m, changes n/f, time at
+     *  the stop t/n/r; the rider's own by default), modes the route types (all by default), stops the stops on the way, at
+     *  most 3, each {"name", "lat", "lon", "stay"}, stay the minutes there (0 to 60, 0 to pass by; none by default). Answers {"routes": [...]}, each
      *  route as route rules get it with a "ref" Kav keeps it by for 15 minutes (for "results.add" and switchTrip); no
      *  routes when it found none; null when the planner can't be reached. It asks the network: never on the main thread,
      *  where it throws. A query that isn't right throws. */
     default String plan(String query) { return null; }
 
     /** API 5. The trip under way goes on with a route plan() gave, from where one of its rides ends, as Kav's own New
-     *  route from here does: change, as JSON text, {"ref", "after", "dep", "arr", "start", "walks"}, after the ride's
+     *  route from here does: change, as JSON text, {"ref", "after", "dep", "arr", "start", "walks", "off"}, off (optional)
+     *  an earlier stop of that ride to get off at instead (from its stopList, a minute or more ahead of the bus); after the ride's
      *  index in the trip's legs, dep and arr the trip's own as onTrip gives them, start and walks (optional) the route
      *  laid out as for "results.add". True when it was switched; false for a ref it doesn't know, another trip, a ride
-     *  the rider is past, walks that don't reach the ride in time, stops on the way still ahead, or Kav's screen not
-     *  running. Only while the rider allows following trips; needs a contribution with capability "trips.follow",
+     *  the rider is past, walks that don't reach the ride in time, a route plan() planned through other stops on the way
+     *  than the ones still ahead, or Kav's screen not running. Only while the rider allows following trips; needs a contribution with capability "trips.follow",
      *  without it, it throws. From any thread. */
     default boolean switchTrip(String change) { return false; }
 
@@ -149,6 +156,14 @@ public interface Kav {
 
     /** API 5. Told each of its alarms by id, on a thread of Kav's, never the main one. null stops it. */
     default void onAlarm(Alarm listener) {}
+
+    /** API 5. Told once when Kav stops calling this extension's code, with why: "off" (the rider switched it off, or Kav
+     *  did), "removed" (it or its source was removed), "blocked" (the security block list) or "update" (a new release of
+     *  it replaces this one, and starts at once). What its code started on its own (a notification, a thread, a timer)
+     *  keeps going until Kav closes, so stop it here; on "update" the new release can take over what this one showed. On
+     *  a thread of Kav's, never the main one: keep it quick. null stops it. Kav 5.2.5 and older don't have it (it throws
+     *  NoSuchMethodError or AbstractMethodError there). */
+    default void onStop(Stopped listener) {}
 
     /** API 5. Android's picker over Kav's screen: its photo picker when types are all images ("image/*"), else its file
      *  picker for those MIME types (all files when types is null or empty). Told the file chosen as a content:// address
@@ -295,6 +310,11 @@ public interface Kav {
     /** API 5. One of its alarms (alarm), by its id. */
     interface Alarm {
         void ring(String id);
+    }
+
+    /** API 5. Kav stopped calling this extension's code (onStop), and why. */
+    interface Stopped {
+        void stopped(String reason);
     }
 
     /** Its settings, all of them, as JSON text, after the rider changed one. */
