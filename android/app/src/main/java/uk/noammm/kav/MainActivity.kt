@@ -371,6 +371,7 @@ class MainActivity : ComponentActivity() {
         Prefs.upgrade(this)
         K.accent = Color(Prefs.accent(this))
         K.applyTheme(Prefs.look(this))
+        K.setOwnFont(Prefs.systemFont(this))
         K.followsSystem = Prefs.followsSystem(this)
         K.liquid = Prefs.liquidGlass(this)
         K.lineBadgeAppearance = Prefs.lineBadges(this)
@@ -455,7 +456,7 @@ class MainActivity : ComponentActivity() {
 
     fun updatePipParams() {
         val builder = PictureInPictureParams.Builder().setAspectRatio(Rational(2, 1))
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) builder.setAutoEnterEnabled(Pip.wanted).setSeamlessResizeEnabled(false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) builder.setAutoEnterEnabled(Pip.wanted && Prefs.pip(this)).setSeamlessResizeEnabled(false)
         runCatching { setPictureInPictureParams(builder.build()) }
     }
 
@@ -518,7 +519,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (Pip.wanted && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+        if (Pip.wanted && Prefs.pip(this) && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             runCatching { enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(2, 1)).build()) }
         }
     }
@@ -830,6 +831,7 @@ class KavModel(net: Net? = null, ctx: Context? = null) : ViewModel() {
         filters = Prefs.filters(ctx)
         K.accent = Color(Prefs.accent(ctx))
         K.applyTheme(Prefs.look(ctx))
+        K.setOwnFont(Prefs.systemFont(ctx))
         K.followsSystem = Prefs.followsSystem(ctx)
         K.liquid = Prefs.liquidGlass(ctx)
         K.lineBadgeAppearance = Prefs.lineBadges(ctx)
@@ -2510,6 +2512,10 @@ object Prefs {
     fun setStopPhotos(ctx: Context, on: Boolean) = store(ctx).edit().putBoolean("stopPhotos", on).apply()
     fun confirmEndTrip(ctx: Context): Boolean = store(ctx).getBoolean("confirmEndTrip", true)
     fun setConfirmEndTrip(ctx: Context, on: Boolean) = store(ctx).edit().putBoolean("confirmEndTrip", on).apply()
+    // A trip in the background as a picture-in-picture window, or only its notification (Settings › Trips). On, as Kav
+    // has always done; off, the live trip notification is all there is.
+    fun pip(ctx: Context): Boolean = store(ctx).getBoolean("pip", true)
+    fun setPip(ctx: Context, on: Boolean) = store(ctx).edit().putBoolean("pip", on).apply()
 
     fun updatePrompts(ctx: Context): Boolean = store(ctx).getBoolean("updatePrompts", true)
     fun setUpdatePrompts(ctx: Context, on: Boolean) = store(ctx).edit().putBoolean("updatePrompts", on).apply()
@@ -2554,6 +2560,10 @@ object Prefs {
 
     fun liquidGlass(ctx: Context): Boolean = liquidGlassReady && store(ctx).getBoolean("liquidGlass", true)
     fun setLiquidGlass(ctx: Context, on: Boolean) = store(ctx).edit().putBoolean("liquidGlass", on).apply()
+
+    // Kav's own type, as Settings › Look › Font chooses it: Open Sans, as it has always been, or the phone's system font.
+    fun systemFont(ctx: Context): Boolean = store(ctx).getBoolean("systemFont", false)
+    fun setSystemFont(ctx: Context, on: Boolean) = store(ctx).edit().putBoolean("systemFont", on).apply()
 
     fun placeSearch(ctx: Context): String? = store(ctx).getString("placeSearch", null)
     fun setPlaceSearch(ctx: Context, key: String) = store(ctx).edit().putString("placeSearch", key).apply()
