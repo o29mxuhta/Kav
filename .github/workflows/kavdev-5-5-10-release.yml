@@ -10,12 +10,13 @@ permissions:
   contents: write
 
 jobs:
-  # The workflow and the code land on the branch in several commits, and fork.9 must be public before the upgrade test can
-  # run over it: nothing is built until all of that is true.
+  # The workflow and the code land on the branch in several commits: nothing is built until all of it is there, and
+  # nothing is released until fork.9 is public, since the upgrade test must install over it.
   ready:
     runs-on: ubuntu-latest
     outputs:
-      go: ${{ steps.check.outputs.go }}
+      code: ${{ steps.check.outputs.code }}
+      fork9: ${{ steps.check.outputs.fork9 }}
     steps:
       - uses: actions/checkout@v7
       - id: check
@@ -24,19 +25,21 @@ jobs:
         run: |
           set -uo pipefail
           src=android/app/src/main/java/uk/noammm/kav
-          ok=yes
-          grep -q 'fun pip(ctx: Context)' "$src/MainActivity.kt" || ok=no
-          grep -q 'Prefs.pip(this)' "$src/MainActivity.kt" || ok=no
-          grep -q 'fun setOwnFont' "$src/ui/Theme.kt" || ok=no
-          grep -q 'internal fun FontChoice' "$src/ui/DayNight.kt" || ok=no
-          grep -q 'Prefs.setPip(ctx, on)' "$src/ui/Settings.kt" || ok=no
-          # The build this one must update, once it is out of draft.
-          gh release view 5.5-fork.9 --repo o29mxuhta/Kav --json isDraft -q .isDraft 2>/dev/null | grep -qx false || ok=no
-          echo "go=$ok" >> "$GITHUB_OUTPUT"
+          code=yes
+          grep -q 'fun pip(ctx: Context)' "$src/MainActivity.kt" || code=no
+          grep -q 'Prefs.pip(this)' "$src/MainActivity.kt" || code=no
+          grep -q 'fun setOwnFont' "$src/ui/Theme.kt" || code=no
+          grep -q 'internal fun FontChoice' "$src/ui/DayNight.kt" || code=no
+          grep -q 'Prefs.setPip(ctx, on)' "$src/ui/Settings.kt" || code=no
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          # The build this one must update, once it is out of draft: nothing is released before fork.9 is public.
+          fork9=yes
+          gh release view 5.5-fork.9 --repo o29mxuhta/Kav --json isDraft -q .isDraft 2>/dev/null | grep -qx false || fork9=no
+          echo "fork9=$fork9" >> "$GITHUB_OUTPUT"
 
   build:
     needs: ready
-    if: needs.ready.outputs.go == 'yes'
+    if: needs.ready.outputs.code == 'yes'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -108,7 +111,8 @@ jobs:
           if-no-files-found: error
 
   upgrade:
-    needs: build
+    needs: [ready, build]
+    if: needs.build.result == 'success' && needs.ready.outputs.fork9 == 'yes'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
