@@ -205,6 +205,8 @@ jobs:
     needs: upgrade
     runs-on: ubuntu-latest
     steps:
+      # gh runs git to resolve --target, so this job needs the repository too.
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v4
         with:
           name: kav-5.5-fork.10
