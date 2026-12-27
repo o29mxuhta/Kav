@@ -1,0 +1,176 @@
+name: Build Kav Dev 5.5-fork.9
+
+# A one-off Kav Dev build: the fork's own signing keystore (secrets.DEBUG_KEYSTORE_B64, the key every fork release
+# carries), the dev package id and name, an in-place upgrade test over the public fork.8 APK, then a draft release.
+on:
+  push:
+    branches: [kavdev-5-5-9b]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: gradle/actions/wrapper-validation@v6
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Build signed Kav Dev release
+        working-directory: android
+        env:
+          CI_SIGNING_KEY: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+          KAV_LIVE_KEY: ${{ secrets.KAV_LIVE_KEY }}
+        run: |
+          set -euo pipefail
+          export ANDROID_USER_HOME="$RUNNER_TEMP/kav-fork59-android"
+          umask 077
+          mkdir -p "$ANDROID_USER_HOME"
+          test -n "$CI_SIGNING_KEY"
+          printf '%s' "$CI_SIGNING_KEY" | base64 -d > "$ANDROID_USER_HOME/debug.keystore"
+          ./gradlew --no-daemon --no-parallel --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=768m' \
+            -Dorg.gradle.internal.repository.max.tentatives=4 \
+            -Dorg.gradle.internal.repository.initial.backoff=30000 \
+            :app:assembleRelease -PkavDevId=dev --console=plain
+
+      - name: Check the APK
+        run: |
+          set -euo pipefail
+          TOOLS=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1 | xargs dirname)
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release.apk dist/kav-5.5-fork.9.apk
+          APK=dist/kav-5.5-fork.9.apk
+          "$TOOLS/aapt" dump badging "$APK" > badging.txt
+          head -1 badging.txt
+          grep -q "^package: name='uk.noammm.kav.dev' versionCode='125' versionName='5.5-fork.9'" badging.txt
+          grep -q "^application-label:'Kav Dev'" badging.txt
+          ! grep -q '^application-debuggable' badging.txt
+          "$TOOLS/apksigner" verify --print-certs "$APK" | tee signing.txt
+          sed -nE 's/^(Signer #1|V[0-9]+ Signer:) certificate SHA-256 digest: ([[:xdigit:]]{64})$/\2/p' signing.txt \
+            | tr '[:upper:]' '[:lower:]' | sort -u > cert.txt
+          cat cert.txt
+          test "$(cat cert.txt)" = '187383c373196f1410521953311cb613e3dcfe74ae6a7a7f55cae7373444de90'
+          unzip -p "$APK" assets/kavpay/kavpay.apk > helper.apk
+          unzip -p "$APK" assets/kavpay/kavpay.json > helper.json
+          test "$(sha256sum helper.apk | cut -d' ' -f1)" = "$(jq -r .sha256 helper.json)"
+          "$TOOLS/apksigner" verify --print-certs helper.apk > helper-signing.txt
+          sed -nE 's/^(Signer #1|V[0-9]+ Signer:) certificate SHA-256 digest: ([[:xdigit:]]{64})$/\2/p' helper-signing.txt \
+            | tr '[:upper:]' '[:lower:]' | sort -u > helper-cert.txt
+          test "$(cat helper-cert.txt)" = '187383c373196f1410521953311cb613e3dcfe74ae6a7a7f55cae7373444de90'
+          (cd dist && sha256sum kav-5.5-fork.9.apk) | tee sha256.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kav-5.5-fork.9
+          path: dist/kav-5.5-fork.9.apk
+
+  upgrade:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: kav-5.5-fork.9
+          path: dist
+
+      - name: The installed build this must update
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release download 5.5-fork.8 --repo o29mxuhta/Kav --pattern 'kav-5.5-fork.8.apk' --output baseline.apk --clobber
+          ls -l baseline.apk dist/kav-5.5-fork.9.apk
+
+      - name: Write the upgrade test as one script
+        run: |
+          cat > kav-upgrade-test.sh <<'SCRIPT'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          pkg=uk.noammm.kav.dev
+          adb shell svc wifi disable || true
+          adb shell svc data disable || true
+          echo "== installing fork.8 (versionCode 124)"
+          adb install baseline.apk | tee baseline-install.txt
+          grep -q '^Success' baseline-install.txt
+          adb root
+          adb wait-for-device
+          test "$(adb shell id -u | tr -d '\r')" = 0
+          appdir=/data/user/0/$pkg
+          prefs=$appdir/shared_prefs
+          owner=$(adb shell stat -c '%u:%g' "$appdir" | tr -d '\r')
+          echo "app dir owner: $owner"
+          adb shell mkdir -p "$prefs"
+          cat > fixture.xml <<'PREFS'
+          <?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+          <map>
+          <string name="lang">he</string>
+          <string name="look">dark</string>
+          <string name="favourites">[{"id":"fixture_fork9","name":"Test stop","icon":"star","place":{"n":"Test stop","d":"Synthetic","lat":32.08,"lon":34.78,"t":5,"m":-1}}]</string>
+          </map>
+          PREFS
+          adb shell -T "cat > '$prefs/kav.xml'" < fixture.xml
+          adb shell chown "$owner" "$prefs" "$prefs/kav.xml"
+          adb shell chmod 660 "$prefs/kav.xml"
+          adb shell am force-stop $pkg
+          echo "== the settings before the update:"
+          adb shell cat "$prefs/kav.xml" | tr -d '\r'
+          echo "== installing 5.5-fork.9 over it, no uninstall"
+          adb install dist/kav-5.5-fork.9.apk | tee upgrade-install.txt
+          grep -q '^Success' upgrade-install.txt
+          adb shell dumpsys package $pkg | grep -E 'versionName|versionCode' | head -3
+          adb shell dumpsys package $pkg | grep -q 'versionName=5.5-fork.9'
+          adb logcat -c
+          adb shell monkey -p $pkg -c android.intent.category.LAUNCHER 1 > /dev/null
+          sleep 30
+          test -n "$(adb shell pidof $pkg | tr -d '\r')"
+          echo "== the app is running after the update"
+          echo "== the settings after the update:"
+          adb shell cat "$prefs/kav.xml" | tr -d '\r'
+          adb shell cat "$prefs/kav.xml" | grep -q 'name="lang">he<'
+          adb shell cat "$prefs/kav.xml" | grep -q 'name="look">dark<'
+          adb shell cat "$prefs/kav.xml" | grep -q 'fixture_fork9'
+          echo "== crashes after the update:"
+          adb logcat -d | grep -E 'FATAL EXCEPTION|AndroidRuntime.*noammm' || echo none
+          ! adb logcat -d | grep -q 'FATAL EXCEPTION'
+          adb shell am force-stop $pkg
+          echo "== in-place upgrade over fork.8 passed: language, look and favourite kept, app running"
+          SCRIPT
+          chmod +x kav-upgrade-test.sh
+          cat kav-upgrade-test.sh
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: In-place upgrade over fork.8
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: bash kav-upgrade-test.sh
+
+  draft:
+    needs: upgrade
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: kav-5.5-fork.9
+          path: dist
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create 5.5-fork.9 dist/kav-5.5-fork.9.apk \
+            --draft --prerelease --title "Kav Dev 5.5-fork.9" \
+            --target "$GITHUB_SHA"
